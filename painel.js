@@ -172,22 +172,24 @@ function render(state, { dashboard = true } = {}) {
       }));
     });
     rewardsLabel.append(rewardsSelect);
-    footer.append(
-      rewardsLabel,
+    const footerActions = document.createElement("div");
+    footerActions.className = "channel-footer-actions";
+    footerActions.append(
       makeButton(
         channel.favorite ? t("favoriteOn") : t("favoriteOff"),
-        "secondary",
+        "secondary favorite-button",
         async () => {
           render(await send({ type: "toggleFavorite", login: channel.login }));
         }
       ),
       pauseLabel,
-      makeButton(t("remove"), "danger-link", async () => {
+      makeButton(t("remove"), "danger-link remove-button", async () => {
         render(await send({ type: "removeChannel", login: channel.login }));
       })
     );
+    footer.append(rewardsLabel, footerActions);
 
-    card.querySelectorAll("button, input").forEach((el, i) => {
+    card.querySelectorAll("button, input, select").forEach((el, i) => {
       el.dataset.focusKey = channel.login + ":" + i;
     });
     card.append(top, meta, modeSwitch, actions, footer);

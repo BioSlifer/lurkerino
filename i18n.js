@@ -75,7 +75,7 @@ const LURKERINO_STRINGS = {
     backupInvalidJson:
       "Esse arquivo não parece um backup do Lurkerino (não é um JSON válido).",
     backupReplaceConfirm:
-      "Substituir tua lista e configurações atuais pelo backup?\n\nTeus {current} canais atuais serão substituídos pelos {count} canais do arquivo. Antes de importar, um backup de segurança do estado atual é baixado automaticamente.",
+      "Substituir tua lista e configurações atuais pelo backup?\n\nTeus {current} canais atuais serão substituídos pelos {count} canais do arquivo.",
     backupRestored: "Backup restaurado: lista e configurações substituídas. ✅",
     backupFailed: "Não consegui importar esse backup.",
     notifyLiveTitle: "{name} entrou ao vivo! 👀",
@@ -216,7 +216,7 @@ const LURKERINO_STRINGS = {
     backupInvalidJson:
       "This file doesn't look like a Lurkerino backup (not valid JSON).",
     backupReplaceConfirm:
-      "Replace your current list and settings with the backup?\n\nYour {current} current channels will be replaced by the {count} channels in the file. Before importing, a safety backup of the current state is downloaded automatically.",
+      "Replace your current list and settings with the backup?\n\nYour {current} current channels will be replaced by the {count} channels in the file.",
     backupRestored: "Backup restored: list and settings replaced. ✅",
     backupFailed: "Couldn't import that backup.",
     notifyLiveTitle: "{name} is live! 👀",
@@ -358,7 +358,7 @@ const LURKERINO_STRINGS = {
     backupInvalidJson:
       "Este archivo no parece un backup de Lurkerino (no es un JSON válido).",
     backupReplaceConfirm:
-      "¿Reemplazar tu lista y configuración actuales por el backup?\n\nTus {current} canales actuales serán reemplazados por los {count} canales del archivo. Antes de importar, se descarga automáticamente un backup de seguridad del estado actual.",
+      "¿Reemplazar tu lista y configuración actuales por el backup?\n\nTus {current} canales actuales serán reemplazados por los {count} canales del archivo.",
     backupRestored: "Backup restaurado: lista y configuración reemplazadas. ✅",
     backupFailed: "No pude importar ese backup.",
     notifyLiveTitle: "¡{name} está en vivo! 👀",

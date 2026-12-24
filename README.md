@@ -47,8 +47,8 @@ individualmente, sem sair da lista.
 - Mensagem no chat ao abrir a live (só no modo 👀 Lurk, **desligada por
   padrão**): desligada, só preencher ou enviar automaticamente com
   confirmação. Nunca apaga rascunho seu da caixa do chat.
-- Backup exportar/importar (importar substitui, com prévia e backup de
-  segurança automático antes).
+- Backup exportar/importar (importar substitui, com prévia de quantos
+  canais serão substituídos na confirmação).
 - Atalhos de teclado e menu de contexto "Adicionar ao Lurkerino".
 - Interface em português, inglês e espanhol (segue o idioma do navegador).
 
@@ -101,7 +101,7 @@ não coleta dados de uso.
 - No Vivaldi, o popup nem sempre fecha ao clicar fora (bug conhecido do
   navegador); ele recolhe visualmente.
 
-## Recompensas: baú de pontos + Drops 🎁 (v3.7.0)
+## Recompensas: baú de pontos + Drops 🎁 (v3.7.0, cartão do painel reorganizado na v3.7.1)
 
 Resgates automáticos **opt-in, desligados por padrão**, na seção
 **Recompensas** do painel: baú de pontos do canal, Drops na aba da live

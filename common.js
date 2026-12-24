@@ -326,13 +326,6 @@ function setupBackup(els, onState) {
   });
 
   const doImport = async (backup) => {
-    const currentState = await send({ type: "getState" });
-    if (!isValidState(currentState)) { say(t("backupFailed")); return; }
-    downloadBackup(
-      buildBackup(currentState),
-      "lurkerino-backup-pre-import-" +
-        new Date().toISOString().slice(0, 10) + ".json"
-    );
     const state = await send({ type: "importBackup", backup });
     if (isValidState(state)) {
       onState(state);

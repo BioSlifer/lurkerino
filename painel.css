@@ -114,7 +114,7 @@ code {
 
 #channelGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -200,13 +200,53 @@ code {
 
 .actions button { flex: 1; }
 
+.channel-card { min-width: 0; overflow: hidden; }
+.meta { overflow-wrap: anywhere; }
+.actions button, .mode-switch button { min-width: 0; }
+
 .channel-footer {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: 10px;
   margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid #2e2149;
+}
+
+.channel-footer .pause { min-width: 0; }
+
+.channel-footer select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid #3a2b55;
+  border-radius: 8px;
+  background: #150e26;
+  color: #ece7f5;
+  font-size: 13.5px;
+}
+
+.channel-footer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.channel-footer-actions .favorite-button {
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+
+.channel-footer-actions .pause {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+
+.channel-footer-actions .remove-button {
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 .pause {
