@@ -19,7 +19,11 @@ const DEFAULT_SETTINGS = {
   maxTabs: 0, // 0 = sem limite de abas de lurk abertas ao mesmo tempo
   checkIntervalSec: 30, // de quanto em quanto tempo checa as lives (5s a 4h)
   chatMessageMode: "off", // "off" | "fill" (só preencher) | "send" (enviar)
-  chatMessageText: "", // vazio = frase sugerida no idioma do navegador
+  // Texto já vem escrito (v3.7.3) no idioma do navegador; o MODO
+  // continua desligado — usuário só altera o texto se quiser.
+  chatMessageText: typeof t === "function"
+    ? t("suggestedChatMessage")
+    : "Oi, {canal}! Passando pra deixar o lurk 💜",
   deferOnFullscreen: true, // esperar sair do fullscreen pra abrir/notificar
   quietEnabled: false, // horário de silêncio: não abre nem notifica
   diagnosticEnabled: false, // log do analisador (opt-in; quem já ligou mantém)
@@ -283,6 +287,9 @@ async function getData() {
       rawSettings.chatMessageEnabled === true ? "send" : "off";
   }
   delete settings.chatMessageEnabled;
+  if (!String(settings.chatMessageText || "").trim()) {
+    settings.chatMessageText = DEFAULT_SETTINGS.chatMessageText;
+  }
   let channels = stored.channels;
   if (!Array.isArray(channels)) {
     // Migração da versão antiga (um canal só): o canal vira o primeiro da lista.
@@ -376,6 +383,9 @@ async function saveSettings(settings) {
   clean.chatMessageText = String(clean.chatMessageText || "")
     .replace(/[\r\n]+/g, " ")
     .slice(0, 200);
+  if (!clean.chatMessageText.trim()) {
+    clean.chatMessageText = DEFAULT_SETTINGS.chatMessageText;
+  }
   clean.quietEnabled = clean.quietEnabled === true;
   clean.diagnosticEnabled = clean.diagnosticEnabled === true;
   for (const key of ["quietStart", "quietEnd"]) {
@@ -601,9 +611,14 @@ function channelUrl(login, { preload = false, mode = "lurk", chat = false, openC
 function chatMessageFor(channel, settings) {
   if (!["fill", "send"].includes(settings.chatMessageMode)) return null;
   const rawText = String(settings.chatMessageText || "").trim();
-  const text = (rawText && rawText !== "Oi, {canal}! Passando pra deixar o lurk 💜"
+  const suggested = [
+    "Oi, {canal}! Passando pra deixar o lurk 💜",
+    "Hi, {canal}! Just dropping by to lurk 💜",
+    "¡Hola, {canal}! Paso a dejar el lurk 💜",
+  ];
+  const text = (rawText && !suggested.includes(rawText)
     ? rawText : t("suggestedChatMessage"))
-    .replace(/\{canal\}/gi, displayNameOf(channel))
+    .replace(/\{(?:canal|nome)\}/gi, displayNameOf(channel))
     .replace(/\{login\}/gi, channel.login)
     .trim();
   return text || null;
@@ -2083,6 +2098,8 @@ async function importBackup(backup) {
     }
     // Substituir: lista e configurações vêm do arquivo.
     const rawSettings = (backup && backup.settings) || {};
+    const importedChatText = String(rawSettings.chatMessageText || "")
+      .replace(/[\r\n]+/g, " ").slice(0, 200);
     const settings = await saveSettings({
       ...DEFAULT_SETTINGS,
       enabled: rawSettings.enabled !== false,
@@ -2096,9 +2113,9 @@ async function importBackup(backup) {
       deferOnFullscreen: rawSettings.deferOnFullscreen !== false,
       // DA-01: mensagem de chat importa DESLIGADA (texto preservado).
       chatMessageMode: "off",
-      chatMessageText: String(rawSettings.chatMessageText || "")
-        .replace(/[\r\n]+/g, " ")
-        .slice(0, 200),
+      // Texto vazio no arquivo entra com a frase padrão já escrita.
+      chatMessageText: importedChatText.trim()
+        ? importedChatText : DEFAULT_SETTINGS.chatMessageText,
       diagnosticEnabled: rawSettings.diagnosticEnabled === true,
       quietEnabled: rawSettings.quietEnabled === true,
       quietStart: /^([01]\d|2[0-3]):[0-5]\d$/.test(rawSettings.quietStart || "")

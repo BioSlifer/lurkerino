@@ -123,8 +123,9 @@
         id="chatMessageText" aria-label="Texto da mensagem no chat"
         maxlength="200"
         placeholder="Oi, {canal}! Passando pra deixar o lurk 💜"
+        value="Oi, {canal}! Passando pra deixar o lurk 💜"
       />
-      <p class="hint">Desligada por padrão. Vale só pro modo 👀 Lurk. Em "Só preencher", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em "Enviar automaticamente", ela manda sozinha e confere se a mensagem apareceu no chat — <strong>{canal}</strong> vira o nome do canal. Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.</p>
+      <p class="hint" id="chatMessageHint"></p>
       <label class="row">
         <span>Horário de silêncio (não abre nem notifica)</span>
         <input type="checkbox" id="quietEnabled" />

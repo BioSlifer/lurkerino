@@ -23,6 +23,7 @@ const LURKERINO_LANG = (() => {
 const LURKERINO_STRINGS = {
   pt: {
     suggestedChatMessage: "Oi, {canal}! Passando pra deixar o lurk 💜",
+    chatMessageHint: "Desligada por padrão — o texto já vem escrito, é só alterar se quiser. Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat. Variáveis aceitas: {canal} e {nome} viram o nome do canal como aparece na Twitch; {login} vira o login do canal (o nome da URL, em minúsculas). Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.",
     paused: "Pausado",
     loadingPreload: "Carregando na janelinha…",
     waitingFullscreen: "Ao vivo · esperando sair do fullscreen pra abrir",
@@ -175,6 +176,7 @@ const LURKERINO_STRINGS = {
   },
   en: {
     suggestedChatMessage: "Hi, {canal}! Just dropping by to lurk 💜",
+    chatMessageHint: "Off by default — the text comes pre-filled, just change it if you want. Only for 👀 Lurk mode. In \"Fill only\", when the extension opens the stream by itself, it types this text into the chat box and you send it manually whenever you want. In \"Send automatically\", it sends by itself and checks the message appeared in chat. Accepted variables: {canal} and {nome} become the channel name as shown on Twitch; {login} becomes the channel login (the URL name, lowercase). It does not send when you open manually or in a tab that was already open. The message goes along in the backup.",
     paused: "Paused",
     loadingPreload: "Loading in the little window…",
     waitingFullscreen: "Live · waiting to leave fullscreen to open",
@@ -326,6 +328,7 @@ const LURKERINO_STRINGS = {
   },
   es: {
     suggestedChatMessage: "¡Hola, {canal}! Paso a dejar el lurk 💜",
+    chatMessageHint: "Apagado por defecto — el texto ya viene escrito, solo cámbialo si quieres. Solo para el modo 👀 Lurk. En \"Solo rellenar\", cuando la extensión abre el directo sola, escribe este texto en la caja del chat y lo envías manualmente cuando quieras. En \"Enviar automáticamente\", lo manda sola y verifica que el mensaje apareció en el chat. Variables aceptadas: {canal} y {nome} se convierten en el nombre del canal como aparece en Twitch; {login} se convierte en el login del canal (el nombre de la URL, en minúsculas). No manda cuando abres a mano ni en una pestaña que ya estaba abierta. El mensaje va junto en la copia de seguridad.",
     paused: "Pausado",
     loadingPreload: "Cargando en la ventanita…",
     waitingFullscreen: "En vivo · esperando salir de pantalla completa",
@@ -541,8 +544,6 @@ const LURKERINO_STATIC = {
     Desligada: "Off",
     "Só preencher": "Fill only",
     "Enviar automaticamente": "Send automatically",
-    "vira o nome do canal. Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.":
-      "becomes the channel name. It doesn't send when you open manually or in a tab that was already open. The message is included in the backup.",
     "Esperar sair do fullscreen pra abrir":
       "Wait to leave fullscreen before opening",
     "Máximo de lurks abertos (0 = sem limite)":
@@ -599,7 +600,6 @@ const LURKERINO_STATIC = {
     "📄 Escolher arquivo de log": "📄 Choose log file",
     "Baixar log": "Download log",
     "Limpar log": "Clear log",
-    "Desligada por padrão. Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat —": "Off by default. Only for 👀 Lurk mode. In \"Fill only\", when the extension opens the stream by itself, it types this text into the chat box and you send it manually. In \"Send automatically\", it sends by itself and checks the message appeared in chat —",
     "No intervalo que tu escolher (padrão 30 segundos, de 5s até 4h no slider), o Lurkerino pergunta se cada canal da lista está ao vivo.": "At the interval you choose (default 30 seconds, 5s to 4h on the slider), Lurkerino asks whether each listed channel is live.",
     "Um canal entrou ao vivo → a live carrega numa janelinha pequena,": "A channel went live → the stream loads in a small window,",
     "atrás da janela principal e sem roubar o foco": "behind the main window without stealing focus",
@@ -677,8 +677,6 @@ const LURKERINO_STATIC = {
     Desligada: "Desactivado",
     "Só preencher": "Solo rellenar",
     "Enviar automaticamente": "Enviar automáticamente",
-    "vira o nome do canal. Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.":
-      "se convierte en el nombre del canal. No manda cuando abres a mano ni en una pestaña ya abierta. El mensaje va en el backup.",
     "Esperar sair do fullscreen pra abrir":
       "Esperar a salir de pantalla completa para abrir",
     "Máximo de lurks abertos (0 = sem limite)":
@@ -763,7 +761,6 @@ const LURKERINO_STATIC = {
     "Com algo em": "Con algo en",
     "tela cheia no navegador": "pantalla completa en el navegador",
     "(um vídeo, por exemplo), as aberturas automáticas esperam numa fila e são disparadas uma por vez quando tu sair do fullscreen. Ele só pergunta ao navegador se alguma janela está em tela cheia — não lê outras abas nem coleta nada.": "(un video, por ejemplo), las aperturas automáticas esperan en una fila y se disparan una por vez al salir de pantalla completa. Solo pregunta al navegador si alguna ventana está en pantalla completa — no lee otras pestañas ni recopila nada.",
-    "Desligada por padrão. Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat —": "Apagado por defecto. Solo para el modo 👀 Lurk. En \"Solo rellenar\", cuando la extensión abre el directo sola, escribe este texto en la caja del chat y lo envías manualmente. En \"Enviar automáticamente\", lo manda sola y verifica que el mensaje apareció en el chat —",
   },
 };
 
@@ -777,6 +774,8 @@ function applyStaticI18n() {
         : "en";
   const chatText = document.getElementById("chatMessageText");
   if (chatText) chatText.placeholder = t("suggestedChatMessage");
+  const chatHint = document.getElementById("chatMessageHint");
+  if (chatHint) chatHint.textContent = t("chatMessageHint");
   if (LURKERINO_LANG === "pt") return;
   const map = LURKERINO_STATIC[LURKERINO_LANG] || {};
   const normalize = (text) => text.replace(/\s+/g, " ").trim();

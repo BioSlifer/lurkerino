@@ -173,9 +173,8 @@ function renderSettings(state) {
   }
   const chatText = document.getElementById("chatMessageText");
   if (chatText && document.activeElement !== chatText) {
-    const stored = state.settings.chatMessageText || "";
-    chatText.value =
-      stored === "Oi, {canal}! Passando pra deixar o lurk 💜" ? "" : stored;
+    const stored = String(state.settings.chatMessageText || "").trim();
+    chatText.value = stored || t("suggestedChatMessage");
     chatText.placeholder = t("suggestedChatMessage");
   }
   const slider = document.getElementById("checkInterval");

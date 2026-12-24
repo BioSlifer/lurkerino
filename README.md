@@ -1,123 +1,314 @@
-# Lurkerino 👀
+# Lurkerino — Lurk automático na Twitch 👀
 
-**Não perca o começo das lives que você acompanha.** O Lurkerino é uma
-extensão para navegadores Chromium (Chrome, Vivaldi, Brave e Edge) que
-vigia uma lista de canais da Twitch e, quando uma live começa, abre ela
-automaticamente em segundo plano — sem roubar seu foco, sem som vazando
-e na menor qualidade disponível, pra pesar o mínimo no seu PC.
-
-> Projeto independente e não-oficial, sem afiliação com a Twitch.
+Extensão pro Chrome/Vivaldi que vigia uma **lista de canais** da Twitch e abre
+o **lurk sozinho** quando a live de algum deles começa.
 
 ## Como funciona
 
-1. No intervalo que você escolher (padrão: 30 segundos), o Lurkerino
-   pergunta se cada canal da sua lista está ao vivo.
-2. Um canal entrou ao vivo → a live carrega numa janelinha pequena,
-   atrás da janela principal, sem roubar o foco do que você está fazendo.
-3. Carregou → a aba é movida pra janela principal, em segundo plano,
-   com a **aba mutada** (o player fica com som) e na **menor qualidade
-   que aquela live tiver**.
-4. Vários canais ao vivo juntos? As aberturas entram em fila, uma de
-   cada vez. Se a aba do canal já estiver aberta, ele não duplica nem
-   mexe nela.
-5. Fechou uma aba de lurk na mão? Aquele canal só volta a abrir amanhã —
-   ele entende que hoje você não quer.
-6. Decidiu assistir uma aba que abriu em lurk? Ela vira sua: a extensão
-   não remuta, não muda a qualidade e não fecha a aba.
+1. No intervalo que tu escolher (padrão: 30 segundos; de 5s até 4h no
+   slider das configurações), o Lurkerino pergunta se cada canal da lista
+   está ao vivo.
+2. Um canal entrou ao vivo → a live carrega numa **janelinha pequena, atrás
+   da janela principal** (não minimizada, pra página e o player carregarem de
+   verdade), **sem roubar o foco** do que tu tá fazendo.
+3. Carregou → a aba é **movida pra janela principal**, em segundo plano, com a
+   **aba mutada** (o player fica com som, pra Twitch contar como espectador)
+   e na **menor qualidade que aquela live tiver**: o Lurkerino lê as opções
+   do menu de qualidade do player e escolhe a menor, seja 160p, 360p ou a
+   que houver (live sem transcodificação fica na qualidade da fonte, que é
+   a única).
+4. Se vários canais entrarem ao vivo juntos, as janelinhas abrem **uma de cada
+   vez**, em fila.
+5. Se a aba do canal já estiver aberta, ele não abre outra nem mexe nela.
+6. Fechou uma aba de lurk na mão? Aquele canal **só volta a abrir amanhã**,
+   mesmo se a live cair e voltar hoje — ele entende que tu não quer o lurk
+   hoje. Abrir o lurk na mão pelo painel/popup ignora isso.
 
-## Modos por canal
+## Onde organizar a lista
+
+- **Popup** (ícone da extensão): lista rápida só com avatar (nome no hover/foco,
+  borda vermelha quando online), adicionar canal, botão **Abrir** (abre o canal
+  numa aba nova, mesmo offline) ou **Ir** (pra aba de lurk já aberta), pausar e remover.
+- **Painel** (botão "Painel" no popup): abre numa **aba do navegador**, com um
+  cartão pra cada canal — status, há quanto tempo tá ao vivo, botões de abrir
+  lurk / ir pra aba / fechar aba, pausar e remover — além das configurações.
+
+Na lista, cada canal aparece com o **nome como está na Twitch** (com as
+maiúsculas que o canal usa, ex.: NomeDoCanal) e a **foto do avatar** — o
+Lurkerino busca os dois uma vez e guarda em cache por 7 dias.
+
+Pra adicionar, vale nome do canal (`nomedocanal`), link (`twitch.tv/nomedocanal`)
+ou vários de uma vez separados por vírgula. Se o canal já estiver ao vivo, o
+lurk abre na hora.
+
+Cada canal tem um **modo**, que tu troca no cartão dele no painel (ou no
+ícone 👀/🔔 da lista do popup):
 
 - **👀 Lurk** — abre a aba sozinho quando a live começa, escondida.
-- **🔔 Só notificar** — não abre nada; você recebe a notificação de que
-  a live começou e decide se entra.
-- **⭐ Principal** — abre como aba ativa, com som e qualidade automática,
-  pra assistir de verdade.
+- **🔔 Só notificar** — não abre nada; tu recebe a notificação de que a live
+  tá online. Clicar nela abre a live pra assistir, e o botão **Abrir lurk**
+  da notificação abre o lurk na hora.
+- **⭐ Principal** — abre na janela principal como aba ativa, com som e
+  qualidade automática, pra assistir de verdade.
 
-Favoritos ❤️ ficam no topo da lista. Cada canal pode ser pausado
-individualmente, sem sair da lista.
+## Configurações
 
-## Recursos
+- Monitorar os canais (liga/desliga tudo)
+- Carregar primeiro na janelinha atrás da janela principal (dá pra desligar
+  e abrir direto em segundo plano)
+- Fixar as abas de lurk
+- Fechar a aba de lurk quando a live acabar
+- Avisar também quando abrir um lurk (o modo 🔔 sempre avisa, é a função dele)
+- Modo dos canais novos (👀 Lurk, 🔔 Só notificar, ⭐ Principal)
+- Mensagem no chat ao abrir a live — **só no modo 👀 Lurk**, desligada por
+  padrão, com o texto já escrito no campo ("Oi, {canal}! Passando pra deixar
+  o lurk 💜", no idioma do navegador) pra tu só alterar se quiser:
+  **Desligada**, **Só preencher** (digita na caixa e tu envia) ou **Enviar
+  automaticamente** (manda e confere se apareceu no chat; reenvia depois de
+  24h se a aba continuar aberta). Variáveis aceitas: `{canal}` e `{nome}`
+  viram o nome do canal como aparece na Twitch; `{login}` vira o login (nome
+  da URL, em minúsculas). Vai junto no backup. Nunca apaga rascunho teu da
+  caixa do chat.
 
-- Popup rápido só com avatar (nome no hover/foco, borda vermelha quando
-  online) e painel completo em aba do navegador: dashboard, histórico,
-  busca, filtros e ações em massa.
-- Espera você sair do fullscreen do navegador pra abrir/notificar.
-- Horário de silêncio configurável; aviso pendente sai quando ele acaba.
-- Limite opcional de lurks simultâneos.
-- Mensagem no chat ao abrir a live (só no modo 👀 Lurk, **desligada por
-  padrão**): desligada, só preencher ou enviar automaticamente com
-  confirmação. Nunca apaga rascunho seu da caixa do chat.
-- Backup exportar/importar (importar substitui lista e configurações,
-  com prévia do que é sensível no arquivo; recompensas e mensagem de
-  chat importam desligadas, pra religar na mão).
-- Atalhos de teclado e menu de contexto "Adicionar ao Lurkerino".
-- Interface em português, inglês e espanhol (segue o idioma do navegador).
+Abrir o lurk na mão (botão no popup/painel) já clica em "Chat" e abre o
+player junto com o chat, mesmo se o canal estiver offline. Exportar e
+importar backup ficam no painel e também na parte de baixo do popup.
 
-## Instalação
+A extensão detecta o idioma do navegador e traduz os textos dela
+(português, inglês e espanhol; outros idiomas caem no inglês), incluindo
+a mensagem sugerida.
+- Checar lives a cada: slider de 5s até 4h (padrão 30s). Abaixo de 30s
+  percebe a live mais rápido, mas consulta o serviço de status mais vezes —
+  com muitos canais, pode esbarrar no limite dele
+- Esperar sair do fullscreen pra abrir (ligado por padrão): com algo em
+  tela cheia no navegador, as aberturas automáticas e notificações esperam
+  numa fila e são disparadas uma por vez quando tu sair do fullscreen. Ele
+  só pergunta ao navegador se alguma janela está em tela cheia — não lê
+  outras abas, não coleta dados e não pede permissão nova. Jogo fora do
+  navegador ele não tem como ver.
+- Máximo de lurks abertos ao mesmo tempo (0 = sem limite; quem passar do
+  limite espera uma vaga)
+- Horário de silêncio (painel): não abre nem notifica na faixa escolhida;
+  aviso pendente sai quando o silêncio acaba
+- Favoritos ❤️ ficam no topo da lista; painel tem dashboard, histórico,
+  busca/filtros e ações em massa (pausar/retomar todos, fechar todos os lurks)
+- Atalhos de teclado (Alt+Shift+L verifica agora; os outros são
+  configuráveis em chrome://extensions/shortcuts) e menu de contexto
+  "Adicionar ao Lurkerino" no botão direito em links/páginas da Twitch
 
-1. Baixe o `lurkerino-vX.Y.Z.zip` na aba **Releases** deste repositório.
-2. Extraia o zip — dentro vem a pasta **`lurkerino`**. Guarde ela num
-   lugar que você não vai apagar, porque a extensão roda direto dela.
-3. Abra `chrome://extensions` (ou `vivaldi://extensions`,
-   `brave://extensions`, `edge://extensions`).
-4. Ligue o **Modo do desenvolvedor**.
-5. Clique em **Carregar sem compactação** e escolha a pasta `lurkerino`.
+Cada canal também pode ser **pausado** individualmente, sem sair da lista.
 
-Pra atualizar: extraia a versão nova por cima da mesma pasta e clique em
-**recarregar** no cartão da extensão. Sua lista e configurações ficam.
+## Backup
 
-> Como a extensão ainda não está publicada na Chrome Web Store, o
-> navegador pode mostrar um aviso sobre extensões em modo desenvolvedor
-> de vez em quando. É normal pra extensão instalada na mão.
+No painel, a seção **Backup** exporta tua lista (com modo e pausa de cada
+canal) e tuas configurações pra um arquivo `lurkerino-backup-AAAA-MM-DD.json`
+no computador. Pra restaurar, **Importar** troca lista e
+configurações pelas do arquivo: a confirmação mostra quantos canais
+atuais serão substituídos por quantos do arquivo antes de confirmar.
+O arquivo exportado leva `schemaVersion`; backups
+antigos sem esse campo continuam importando.
+O número no ícone da extensão mostra quantos canais da lista estão ao vivo.
 
-## Privacidade
+## Como instalar / atualizar
 
-Sua lista de canais e configurações ficam **só no seu navegador**. Pra
-saber se um canal está ao vivo e buscar nome/avatar, a extensão consulta
-dois serviços públicos da comunidade — [DecAPI](https://decapi.me) e
-[api.ivr.fi](https://api.ivr.fi) — enviando apenas o login dos canais da
-sua lista. Não usa a API oficial da Twitch, não pede login nem senha e
-não coleta dados de uso.
+1. Extrai o `.zip` — dentro dele vem a pasta **`lurkerino`**. Guarda ela num
+   lugar que tu não vai apagar depois, porque a extensão roda direto dela.
+2. Abre `vivaldi://extensions` (ou `chrome://extensions`).
+3. Liga o **Modo do desenvolvedor**.
+4. **Carregar sem compactação** e escolhe a pasta `lurkerino`.
+5. Se tu tinha a versão antiga instalada (pasta com outro nome): abre o
+   painel dela, anota os canais da lista, cola os nomes no painel da nova
+   pra importar, e depois remove a extensão antiga. (Nas próximas trocas, o
+   botão **Copiar lista** do painel faz isso num clique.) Pra atualizar
+   no futuro, extrai por cima da pasta `lurkerino` e clica em **recarregar**
+   no card da extensão.
 
-## Permissões
-
-| Permissão | Pra quê |
-|---|---|
-| `storage` | Guardar lista e configurações no navegador |
-| `alarms` | Checar as lives no intervalo escolhido |
-| `tabs` | Abrir, mover, mutar e fechar as abas de lurk |
-| `notifications` | Avisar quando uma live começa |
-| `contextMenus` | Botão direito "Adicionar ao Lurkerino" |
-| `decapi.me`, `api.ivr.fi` | Status ao vivo, nome e avatar dos canais |
-| `twitch.tv` | Preparar a aba de lurk (qualidade, som, chat) |
-
-## Limitações honestas
+## Avisos honestos
 
 - A aba abre no máximo um intervalo de verificação depois que a live
   começa (padrão: 30 segundos).
+- A janelinha carrega **atrás da janela principal**, então tu nem vê ela —
+  pode piscar por um instante ao abrir, antes de ir pra trás. Se a janela do
+  navegador não for a que está em foco (tu tá no jogo, por exemplo), ela não
+  puxa o navegador pra frente.
+- Como a extensão não está publicada na Chrome Web Store, o navegador pode
+  mostrar um aviso sobre "extensões em modo desenvolvedor" de vez em quando.
+  É normal pra extensão instalada na mão assim.
+
+## Privacidade
+
+A lista de canais e as configurações ficam **só no teu navegador**. Pra
+saber se um canal está ao vivo e buscar nome/avatar, a extensão consulta
+dois serviços públicos da comunidade — DecAPI (decapi.me) e api.ivr.fi —
+enviando apenas o nome (login) dos canais da tua lista. Ela não usa a API
+oficial da Twitch, não pede login nem senha, e não coleta dados de uso.
+
+## Limitações conhecidas
+
+- O status ao vivo usa o DecAPI com fallback pra api.ivr.fi; se os dois
+  falharem várias vezes, o canal aparece como "status desconhecido".
 - A menor qualidade é escolhida pelo menu do player da Twitch; se a
   Twitch mudar o player, essa parte pode precisar de ajuste.
-- Jogo em fullscreen fora do navegador não é detectável — a espera de
-  fullscreen vale pro navegador.
-- No Vivaldi, o popup nem sempre fecha ao clicar fora (bug conhecido do
-  navegador); ele recolhe visualmente.
+- No Vivaldi, o popup da extensão nem sempre fecha ao clicar fora (bug
+  conhecido do navegador); ele recolhe visualmente.
 
-## Recompensas: baú de pontos + Drops 🎁 (v3.7.0; v3.7.2: import forte + instrumentação)
+## v3.0 — reformulação
+
+Motor de status rápido (consultas em paralelo, timeouts curtos,
+DecAPI validado com fallback api.ivr.fi), log enxuto (só checagens
+lentas ou resumo a cada 10), cartões com jogo/título/espectadores
+quando a fonte secundária responde, instalação nova com lista vazia
+e painel como central (dashboard, histórico, busca, filtros, ações
+em massa). Zip sempre com a versão no nome; pasta interna: lurkerino.
+
+## v3.2 — correções do terceiro escrutínio (histórico; modo 🤩 removido na v3.5)
+
+Pool de 8 consultas simultâneas, metadado do cartão sempre fresco
+(jogo/título/espectadores buscados pros canais ao vivo), link com
+query aceito ao adicionar, fila serial de atualização da lista,
+menu de contexto com retorno (link ou página do canal), diagnóstico
+desligado por padrão em instalação nova, atalho de pausar/retomar
+todos (Alt+Shift+L verifica agora; os outros são configuráveis em
+chrome://extensions/shortcuts), textos novos traduzidos e modo 🤩
+com rodízio: vários emotes separados por vírgula alternam a cada
+envio. Regras do modo 🤩: nada nos primeiros 10 minutos de live,
+teto de 24 envios por live, variação de até 20% no intervalo e
+respeito ao horário de silêncio. A permissão `contextMenus` serve
+só pro botão direito "Adicionar ao Lurkerino".
+
+## Compatibilidade Chromium
+
+Funciona em Chrome, Vivaldi, Brave e Edge. Se as notificações não
+aparecerem no Brave, ative "Usar serviços do Google para mensagens
+push" em brave://settings/privacy. Pra depurar no Vivaldi:
+vivaldi://extensions → cartão do Lurkerino → Inspecionar o Service
+Worker.
+
+## v3.6.1
+
+Fail-safe de mute: o player só é desmutado depois de confirmar que a
+aba está mutada; se o mute falhar, a janelinha fecha com segurança sem
+vazar som e o fato fica registrado. Backup pré-import automático com
+prévia na confirmação e `schemaVersion` no export. Estado
+"❓ Sem resposta" (status desconhecido) visível no popup e no painel,
+distinto de offline e fora do número do ícone. Popup só-avatar com
+nome+status em `aria-label`/`title` e nome aparecendo também no foco
+de teclado.
+
+## v3.5
+
+Modo 🤩 removido por enquanto; backup só exportar/importar (importar substitui); checador de áudio do player na janelinha antes de mover pra janela principal.
+
+## v3.6.0
+
+Popup só-avatar: botão só "Abrir", nome no hover do avatar, borda
+vermelha no avatar quando online, ⭐ Principal sem mensagem no chat
+(mensagem é só do 👀 Lurk) e reenvio da mensagem automática depois
+de 1 dia.
+
+## v3.6.2 — revisão profunda
+
+Corridas de estado corrigidas (supressão manual não é mais desfeita
+por checagem concorrente; trava de abertura/move; fila de fullscreen
+religa sozinha e não perde item em falha de rede; supressão que
+expira com a live no ar reabre). Chat nunca apaga rascunho, envio
+serializado e validado no canal certo; reenvio de 24h só depois de
+envio real confirmado. Circuit-breaker nas fontes de status
+(429/Retry-After), perfil/metadado com timeout, cache negativo e
+rotação. Import validado também no background, com tetos, prévia de
+canais válidos e aviso se o backup ligar envio automático; avatar só
+da CDN da Twitch. Painel/popup traduzidos por completo (PT/EN/ES),
+foco de teclado preservado, contraste e rótulos de acessibilidade.
+Testes puros ampliados (14).
+
+## v3.6.3 — aba assumida pra assistir
+
+Se você decide assistir uma aba que abriu em lurk (ativa a aba,
+desmuta ela na mão, clica na página ou usa "Ir pra aba"), ela vira
+sua: a extensão marca a aba como assumida e não remuta, não muda a
+qualidade, não fecha quando a live acaba, não fecha no "fechar todos
+os lurks" e não reenvia a mensagem de 24h nela. O marcador sai da
+URL, então recarregar a aba também não reprepara o lurk. A marca vale
+até a aba fechar ou a live acabar; o próximo lurk abre outra aba.
+Antes, a checagem periódica remutava a aba desmutada pra assistir.
+
+## v3.7.0 — Recompensas: baú de pontos + Drops 🎁
 
 Resgates automáticos **opt-in, desligados por padrão**, na seção
-**Recompensas** do painel: baú de pontos do canal, Drops na aba da live
-e varredura do inventário de Drops (só com aba da Twitch aberta), com
-pausa geral, exceção por canal e histórico local. Aba assumida pra
-assistir só resgata se o canal estiver com recompensas ligadas
-explicitamente — e para de resgatar na hora ao ser assumida. Drop que
-falha continua pendente. A v3.7.2 também traz rede de testes do
-background, retry com espera quando o mute da aba falha e log de
-diagnóstico detalhado dos resgates (só observar, sem mudar o clique).
+**Recompensas** do painel (ligar cada um pede confirmação com aviso):
 
-⚠️ Automatizar cliques de resgate pode ir contra os Termos da Twitch —
-a conta é tua, liga só se tu aceita o risco. Sem API privada, sem
-tokens, sem truque pra esconder a automação.
+- **Baú de pontos**: detecta o bônus resgatável no resumo de pontos do
+  chat das abas de lurk e clica uma vez, confirmando que o baú sumiu.
+  Nunca clica em botão de gastar pontos. Não gera notificação.
+- **Drops na live**: detecta botão de resgatar Drop na aba da live,
+  resgata e notifica (resgatado/falha).
+- **Inventário de Drops**: varredura espaçada (ao abrir o navegador e a
+  cada ~45 min) **só se já houver aba da Twitch aberta**; resgata
+  pendentes, avisa Drop perto de expirar e lê o progresso visível
+  quando a página mostra. Com o navegador fechado, nada acontece.
+- **Pausa geral** das recompensas (painel e popup) e **exceção por
+  canal** no cartão: seguir o global / ligadas / desligadas. Aba que tu
+  assumiu pra assistir só resgata se o canal estiver em "ligadas".
+- Histórico local de resgates com totais do dia, "último baú detectado
+  há X" e botão **Testar seletores** (sem clicar) pra diagnosticar se a
+  Twitch mudar a página.
 
-## Licença
+⚠️ **Risco honesto**: automatizar cliques de resgate pode ir contra os
+Termos da Twitch — a conta é tua, liga só se tu aceita o risco. Sem API
+privada, sem tokens, sem truque pra esconder a automação. As configs de
+recompensas vão no backup (importar um backup com resgates ligados avisa
+antes de substituir).
 
-[MIT](LICENSE)
+## v3.7.1 — cartão do painel + import sem pré-import
+
+Rodapé do cartão do canal reorganizado: o seletor de recompensas
+("🎁 Seguir o global / ligadas / desligadas") fica em linha própria,
+largura total, e Favoritar / Vigiar este canal / Remover ficam numa
+linha de ações dentro do cartão, sem vazar pra fora em nenhuma
+largura do painel. Importar backup não baixa mais o arquivo de
+segurança pré-import automático — continua só Exportar/Importar
+substituindo, com a prévia de quantos canais serão substituídos na
+confirmação.
+
+## v3.7.3 — mensagem do chat já escrita
+
+O campo "Mensagem no chat ao abrir a live" agora já vem preenchido com
+"Oi, {canal}! Passando pra deixar o lurk 💜" (no idioma do navegador) —
+é só alterar se quiser. O modo continua **desligado** por padrão e quem
+já tinha mensagem própria não perde nada; apagar o campo volta pra frase
+padrão. O texto explicativo abaixo do campo lista as variáveis aceitas:
+`{canal}` e `{nome}` (nome do canal como aparece na Twitch) e `{login}`
+(login, nome da URL em minúsculas) — `{nome}` é novo, apelido de
+`{canal}`.
+
+## v3.7.2 — rede de testes + consertos P0
+
+Versão de fundação, saída da análise completa + debate com IAs amigas
+(2026-12-24). Nada de recurso novo chamativo — é conserto de borda e
+rede de segurança:
+
+- **Rede de testes de verdade**: coração da extensão (background) com
+  cenários automáticos, contratos popup/painel/idiomas e trava que
+  impede gerar zip com teste vermelho.
+- **Canal não bloqueia mais pra sempre** depois de tu assumir um lurk
+  e a live acabar com a aba aberta: o próximo lurk abre outra aba, a
+  tua fica intocada.
+- **Mute que falha tenta de novo** com espera crescente (teto de 5
+  por live), em vez de perder o lurk em silêncio.
+- **Drop que falhou continua pendente** na lista — o aviso de
+  "perto de expirar" volta a valer pra ele.
+- **Aba assumida para de resgatar na hora** (sem janela de config
+  velha), salvo exceção explícita "ligadas neste canal".
+- **Importar backup é forte**: recompensas e mensagem de chat entram
+  **desligadas** sempre (texto preservado), a prévia lista tudo que é
+  sensível no arquivo, e ligar recompensa por canal pede a mesma
+  confirmação de Termos dos globais. Sem backup pré-import.
+- **Migração antiga da mensagem de chat** consertada (upgrade antigo
+  não perde mais o envio em silêncio).
+- **Popup recolhido do Vivaldi** não vaza mais botão clicável;
+  textos de acessibilidade e dois textos visíveis agora traduzem
+  de verdade em inglês/espanhol.
+- **Instrumentação do Drops** (só observar): o log de diagnóstico
+  passa a registrar o estado do botão, tempos e o motivo de cada
+  desfecho, pra caçar a causa do resgate que não confirma — sem
+  mudar clique nenhum e sem tentativa cega.
