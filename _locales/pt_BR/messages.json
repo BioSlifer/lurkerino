@@ -1,0 +1,17 @@
+{
+  "appName": {
+    "message": "Lurkerino — Lurk automático na Twitch"
+  },
+  "appDescription": {
+    "message": "Vigia tua lista de canais da Twitch: abre o lurk sozinho quando a live começa (aba mutada, player com som, menor qualidade, sem roubar o foco), só te notifica, ou abre na frente pra assistir — canal por canal."
+  },
+  "cmdCheckNow": {
+    "message": "Lurkerino: verificar agora"
+  },
+  "cmdCloseAll": {
+    "message": "Lurkerino: fechar todos os lurks"
+  },
+  "cmdPauseAll": {
+    "message": "Lurkerino: pausar/retomar todos"
+  }
+}

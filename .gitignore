@@ -1,0 +1,4 @@
+*.zip
+lurkerino-backup*.json
+*.log
+.DS_Store

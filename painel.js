@@ -1,0 +1,420 @@
+const els = {
+  summary: document.getElementById("summary"),
+  grid: document.getElementById("channelGrid"),
+  empty: document.getElementById("emptyState"),
+  addForm: document.getElementById("addForm"),
+  addInput: document.getElementById("addInput"),
+  checkNow: document.getElementById("checkNow"),
+  copyList: document.getElementById("copyList"),
+  exportBackup: document.getElementById("exportBackup"),
+  importReplace: document.getElementById("importReplace"),
+  backupFile: document.getElementById("backupFile"),
+  backupStatus: document.getElementById("backupStatus"),
+};
+
+function render(state, { dashboard = true } = {}) {
+  if (!isValidState(state)) {
+    els.summary.textContent = t("backupFailed");
+    return;
+  }
+  const focusKey = document.activeElement &&
+    document.activeElement.dataset.focusKey;
+  els.summary.textContent = summaryText(state);
+  renderSettings(state);
+  els.empty.hidden = state.channels.length > 0;
+  els.grid.replaceChildren();
+
+  const searchEl = document.getElementById("channelSearch");
+  const filterEl = document.getElementById("channelFilter");
+  const query = searchEl ? searchEl.value.trim().toLowerCase() : "";
+  const filter = filterEl ? filterEl.value : "all";
+  const visible = sortedChannels(state).filter((channel) => {
+    if (
+      query &&
+      !channel.login.includes(query) &&
+      !(channel.displayName || "").toLowerCase().includes(query)
+    ) {
+      return false;
+    }
+    if (filter === "live") return channel.enabled && channel.lastLive;
+    if (filter === "offline")
+      return channel.enabled && !channel.lastLive && (channel.failCount || 0) < 3;
+    if (filter === "unknown")
+      return channel.enabled && (channel.failCount || 0) >= 3;
+    if (filter === "paused") return !channel.enabled;
+    if (filter === "favorite") return channel.favorite;
+    if (filter === "tab") return channel.tabId != null;
+    return true;
+  });
+  for (const channel of visible) {
+    const info = statusInfo(channel, state);
+    const card = document.createElement("article");
+    card.className =
+      "channel-card" +
+      (channel.enabled && channel.lastLive && (channel.failCount || 0) < 3 ? " live" : "") +
+      ((channel.failCount || 0) >= 3 ? " unknown" : "") +
+      (channel.enabled ? "" : " paused");
+
+    const top = document.createElement("div");
+    top.className = "channel-top";
+    const dot = document.createElement("span");
+    dot.className = "dot " + info.dot;
+    const text = document.createElement("div");
+    text.className = "channel-text";
+    const name = document.createElement("strong");
+    name.textContent = channelName(channel);
+    name.title = channel.login;
+    const status = document.createElement("small");
+    status.textContent = info.text;
+    text.append(name, status);
+    top.append(makeAvatar(channel, "big"), dot, text);
+
+    const meta = document.createElement("p");
+    meta.className = "meta";
+    const streamInfo = channel.lastLive
+      ? [channel.streamGame, channel.streamTitle,
+         channel.streamViewers != null ? channel.streamViewers + " " + t("viewers") : null]
+          .filter(Boolean).join(" · ")
+      : "";
+    meta.textContent = (streamInfo ? streamInfo + " — " : "") + (channel.lastCheck
+      ? t("lastCheck", {
+          time: new Date(channel.lastCheck).toLocaleTimeString(),
+        })
+      : t("notCheckedYet"));
+
+    const modeSwitch = document.createElement("div");
+    modeSwitch.className = "mode-switch";
+    for (const [mode, label] of [
+      ["lurk", "👀 Lurk"],
+      ["notify", t("modeNotifyLabel")],
+      ["main", t("modeMainLabel")],
+    ]) {
+      const button = makeButton(
+        label,
+        channel.mode === mode ? "active" : "",
+        async () => {
+          if (channel.mode !== mode) {
+            render(
+              await send({
+                type: "setChannelMode",
+                login: channel.login,
+                mode,
+              })
+            );
+          }
+        }
+      );
+      button.setAttribute("aria-pressed",
+        channel.mode === mode ? "true" : "false");
+      modeSwitch.append(button);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    if (channel.tabId != null) {
+      actions.append(
+        makeButton(t("goToTabFull"), "", async () => {
+          render(await send({ type: "focusChannel", login: channel.login }));
+        }),
+        makeButton(t("closeTab"), "secondary", async () => {
+          render(
+            await send({ type: "closeChannelTab", login: channel.login })
+          );
+        })
+      );
+    } else {
+      actions.append(
+        makeButton(t("goToChannel"), "", async () => {
+          await send({ type: "openWatch", login: channel.login });
+        })
+      );
+    }
+
+    const footer = document.createElement("div");
+    footer.className = "channel-footer";
+    const pauseLabel = document.createElement("label");
+    pauseLabel.className = "pause";
+    const pause = document.createElement("input");
+    pause.type = "checkbox";
+    pause.checked = channel.enabled;
+    pause.addEventListener("change", async () => {
+      render(
+        await send({
+          type: "toggleChannel",
+          login: channel.login,
+          enabled: pause.checked,
+        })
+      );
+    });
+    pauseLabel.append(pause, document.createTextNode(t("watchChannel")));
+    footer.append(
+      makeButton(
+        channel.favorite ? t("favoriteOn") : t("favoriteOff"),
+        "secondary",
+        async () => {
+          render(await send({ type: "toggleFavorite", login: channel.login }));
+        }
+      ),
+      pauseLabel,
+      makeButton(t("remove"), "danger-link", async () => {
+        render(await send({ type: "removeChannel", login: channel.login }));
+      })
+    );
+
+    card.querySelectorAll("button, input").forEach((el, i) => {
+      el.dataset.focusKey = channel.login + ":" + i;
+    });
+    card.append(top, meta, modeSwitch, actions, footer);
+    els.grid.append(card);
+  }
+  if (visible.length === 0 && state.channels.length > 0) {
+    const none = document.createElement("p");
+    none.className = "empty";
+    none.textContent = t("noFilterResults");
+    els.grid.append(none);
+  }
+  if (focusKey) {
+    const target = els.grid.querySelector(
+      '[data-focus-key="' + CSS.escape(focusKey) + '"]');
+    if (target) target.focus();
+  }
+  if (dashboard && typeof refreshDashboard === "function") {
+    refreshDashboard(state).catch(() => {});
+  }
+}
+
+els.addForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = els.addInput.value.trim();
+  if (!input) return;
+  els.addInput.value = "";
+  const state = await send({ type: "addChannels", input });
+  render(state);
+  const feedback = addFeedback(state);
+  if (feedback) els.summary.textContent = feedback;
+});
+
+els.copyList.addEventListener("click", async () => {
+  const state = await send({ type: "getState" });
+  const list = state.channels.map((c) => c.login).join(", ");
+  try {
+    await navigator.clipboard.writeText(list);
+    els.copyList.textContent = t("copied");
+  } catch {
+    els.addInput.value = list;
+    els.addInput.select();
+    els.copyList.textContent = t("listInField");
+  }
+  setTimeout(() => {
+    els.copyList.textContent = t("copyList");
+  }, 2000);
+});
+
+els.checkNow.addEventListener("click", async () => {
+  els.summary.textContent = t("checking");
+  render(await send({ type: "checkNow" }));
+});
+
+setupBackup(els, render);
+
+bindSettings(render);
+watchStorage(render);
+
+(async () => {
+  render(await send({ type: "getState" }));
+  render(await send({ type: "checkNow" }));
+})();
+
+// ---------- analisador de recursos/desempenho (testes) ----------
+const logEls = {
+  choose: document.getElementById("chooseLogFile"),
+  download: document.getElementById("downloadLog"),
+  clear: document.getElementById("clearLog"),
+  status: document.getElementById("logStatus"),
+  stats: document.getElementById("logStats"),
+};
+
+function formatLog(log) {
+  return log
+    .map((entry) => {
+      const parts = [entry.at, entry.type];
+      for (const [key, value] of Object.entries(entry)) {
+        if (key === "at" || key === "type") continue;
+        parts.push(key + "=" + value);
+      }
+      return parts.join(" | ");
+    })
+    .join("\n");
+}
+
+async function refreshLogStats() {
+  const response = await send({ type: "getDebugLog" });
+  const log = (response && response.log) || [];
+  const checks = log.filter((e) => e.type === "check");
+  const avgMs = checks.length
+    ? Math.round(checks.reduce((sum, e) => sum + (e.ms || 0), 0) / checks.length)
+    : 0;
+  const last = log[log.length - 1];
+  logEls.stats.textContent =
+    t("logEvents") + ": " + log.length +
+    "\n" + t("logChecks") + ": " + checks.length +
+    " (" + t("logAvg") + " " + avgMs + "ms)" +
+    (last && last.heapMB != null
+      ? "\n" + t("logHeap") + ": ~" + last.heapMB + " MB" : "") +
+    (last && last.armazenamentoKB != null
+      ? "\n" + t("logStorage") + ": ~" + last.armazenamentoKB + " KB" : "") +
+    (last && last.abasTotal != null
+      ? "\n" + t("logTabs") + ": " + last.abasTotal +
+        " (" + (last.abasLurk || 0) + " " + t("logLurkTabs") + ") · " +
+        (last.janelas || 0) + " " + t("logWindows") : "") +
+    (last ? "\n" + t("logLast") + ": " + last.type + " " +
+      t("logIn") + " " + last.at : "");
+  return log;
+}
+
+function idbStoreHandle(handle) {
+  return new Promise((resolve) => {
+    const request = indexedDB.open("lurkerino-log", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("handles");
+    request.onsuccess = () => {
+      const tx = request.result.transaction("handles", "readwrite");
+      tx.objectStore("handles").put(handle, "logFile");
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    };
+    request.onerror = () => resolve(false);
+  });
+}
+
+if (logEls.choose) {
+  logEls.choose.addEventListener("click", async () => {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: "lurkerino-log.txt",
+        types: [{ description: "Log", accept: { "text/plain": [".txt"] } }],
+      });
+      const permission = await handle.requestPermission({ mode: "readwrite" });
+      if (permission !== "granted") {
+        logEls.status.textContent = t("logNoPermission");
+        return;
+      }
+      await idbStoreHandle(handle);
+      const log = await refreshLogStats();
+      const writable = await handle.createWritable();
+      await writable.write(
+        "Lurkerino — log de eventos\n" + formatLog(log) + "\n"
+      );
+      await writable.close();
+      logEls.status.textContent = t("logChosen", { name: handle.name });
+    } catch {
+      logEls.status.textContent = t("logCancelled");
+    }
+  });
+  logEls.download.addEventListener("click", async () => {
+    const log = await refreshLogStats();
+    const blob = new Blob([formatLog(log) + "\n"], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "lurkerino-log.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+  logEls.clear.addEventListener("click", async () => {
+    await send({ type: "clearDebugLog" });
+    await refreshLogStats();
+  });
+  refreshLogStats();
+  setInterval(() => { if (!document.hidden) refreshLogStats(); }, 30000);
+}
+
+// Busca, filtro e ações em massa do painel.
+for (const id of ["channelSearch", "channelFilter"]) {
+  const el = document.getElementById(id);
+  if (el) {
+    let timer = null;
+    el.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        render(await send({ type: "getState" }), { dashboard: false });
+      }, 250);
+    });
+  }
+}
+for (const [id, action] of [
+  ["pauseAll", "pauseAll"],
+  ["resumeAll", "resumeAll"],
+  ["closeAllLurks", "closeAllLurks"],
+]) {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener("click", async () => {
+      render(await send({ type: "bulkAction", action }));
+    });
+  }
+}
+
+// ---------- dashboard + histórico (Fase C) ----------
+async function refreshNotifyFallback() {
+  const el = document.getElementById("notifyFallbackNotice");
+  if (!el) return;
+  const stored = await chrome.storage.local.get("notifyFallback");
+  const entries = Object.entries(stored.notifyFallback || {});
+  if (entries.length === 0) { el.hidden = true; return; }
+  const recent = entries.slice(-3).map(([ts, v]) =>
+    new Date(Number(v.at || ts)).toLocaleString() + " — " + v.title
+  );
+  el.hidden = false;
+  el.textContent = t("notifyFallback") + recent.join(" · ");
+}
+
+async function refreshDashboard(state) {
+  refreshNotifyFallback().catch(() => {});
+  const statsEl = document.getElementById("dashboardStats");
+  const historyEl = document.getElementById("historyList");
+  if (!statsEl || !state) return;
+  const response = await send({ type: "getHistory" });
+  const history = (response && response.history) || [];
+  const today = new Date().toDateString();
+  const lurksToday = history.filter(
+    (e) => e.type === "lurk" && new Date(e.at).toDateString() === today
+  ).length;
+  // Horas de lurk na semana: soma live->offline por canal (aproximado).
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  let lurkMs = 0;
+  const openSince = {};
+  for (const event of history) {
+    if (event.at < weekAgo) continue;
+    if (event.type === "lurk") openSince[event.login] = event.at;
+    if (event.type === "offline" && openSince[event.login]) {
+      lurkMs += event.at - openSince[event.login];
+      delete openSince[event.login];
+    }
+  }
+  const live = state.channels.filter((c) => c.enabled && c.lastLive && (c.failCount || 0) < 3).length;
+  const tabs = state.channels.filter((c) => c.tabId != null).length;
+  const queue =
+    (state.preloadQueue || []).length + (state.deferredQueue || []).length;
+  statsEl.textContent =
+    "🔴 " + live + " " + t("dashLive") + " · 👀 " +
+    state.channels.length + " " + t("dashMonitored") + " · 🗂️ " +
+    tabs + " " + t("dashTabs") + " · ⏳ " + queue + " " +
+    t("dashQueue") + " · 📅 " + lurksToday + " " + t("dashToday") +
+    " · ⏱️ ~" + (lurkMs / 3600000).toLocaleString(undefined,
+      { maximumFractionDigits: 1 }) + "h " + t("dashWeek");
+  if (historyEl) {
+    const icons = { live: t("histLive"), offline: t("histOffline"), lurk: t("histLurk"), "mute-falhou": t("histMuteFail"), "notify-falhou": t("histNotifyFail") };
+    historyEl.replaceChildren(
+      ...history
+        .slice(-15)
+        .reverse()
+        .map((event) => {
+          const li = document.createElement("li");
+          li.textContent =
+            new Date(event.at).toLocaleString() + " — " + event.login +
+            " " + (icons[event.type] || event.type);
+          return li;
+        })
+    );
+  }
+}

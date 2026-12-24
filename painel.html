@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Lurkerino — Meus canais</title>
+  <link rel="stylesheet" href="painel.css" />
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon128.png" alt="" />
+      <div>
+        <h1>Lurkerino</h1>
+        <p id="summary">Carregando…</p>
+      </div>
+      <button id="checkNow" type="button" class="secondary">Verificar agora</button>
+    </header>
+
+    <section class="card">
+      <h2>Adicionar canais</h2>
+      <form id="addForm">
+        <input type="text" id="addInput" aria-label="Adicionar canal" placeholder="Nome do canal, link da Twitch, ou vários separados por vírgula" spellcheck="false" autocomplete="off" />
+        <button type="submit">Adicionar</button>
+      </form>
+      <p class="hint">
+        Exemplos: <code>nomedocanal</code> · <code>twitch.tv/nomedocanal</code> ·
+        <code>canal1, canal2, canal3</code>. Se o canal já estiver ao vivo,
+        o lurk abre na hora.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>Dashboard</h2>
+      <p id="dashboardStats" class="hint">Carregando…</p>
+      <p id="notifyFallbackNotice" class="hint" hidden></p>
+      <h3>Atividade recente</h3>
+      <ul id="historyList" class="hint"></ul>
+    </section>
+
+    <section class="card">
+      <h2>Buscar e ações rápidas</h2>
+      <div class="backup-actions">
+        <input type="search" id="channelSearch" aria-label="Buscar canal" placeholder="Buscar canal…" />
+        <select id="channelFilter" aria-label="Filtrar canais">
+          <option value="all">Todos</option>
+          <option value="live">Só ao vivo</option>
+          <option value="offline">Só offline</option>
+          <option value="unknown">❓ Sem resposta</option>
+          <option value="paused">Só pausados</option>
+          <option value="favorite">Só favoritos</option>
+          <option value="tab">Só com aba aberta</option>
+        </select>
+      </div>
+      <div class="backup-actions">
+        <button id="pauseAll" type="button" class="secondary">⏸️ Pausar todos</button>
+        <button id="resumeAll" type="button" class="secondary">▶️ Retomar todos</button>
+        <button id="closeAllLurks" type="button" class="secondary">🧹 Fechar todos os lurks</button>
+      </div>
+      <p class="hint">A busca e o filtro só mudam o que aparece aqui — a vigilância continua igual.</p>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2 class="section-title">Canais da lista</h2>
+        <button id="copyList" type="button" class="secondary">Copiar lista</button>
+      </div>
+      <div id="channelGrid"></div>
+      <p id="emptyState" class="empty" hidden>
+        Nenhum canal na lista ainda. Adiciona um aí em cima que o Lurkerino
+        fica de olho e abre o lurk sozinho quando a live começar. 👀
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>Configurações</h2>
+      <label class="row switch-row">
+        <span>Monitorar os canais</span>
+        <input type="checkbox" id="enabled" />
+      </label>
+      <label class="row">
+        <input type="checkbox" id="preloadWindow" />
+        <span>Carregar primeiro numa janelinha atrás da janela principal, sem roubar o foco, e depois mover a aba pra ela</span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="pinTab" />
+        <span>Fixar as abas de lurk</span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="closeOnOffline" />
+        <span>Fechar a aba de lurk quando a live acabar</span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="notifications" />
+        <span>Avisar também quando abrir um lurk</span>
+      </label>
+      <label class="row">
+        <span>Modo dos canais novos</span>
+        <select id="defaultMode">
+          <option value="lurk">👀 Lurk — abre a aba sozinho</option>
+          <option value="notify">🔔 Só notificar — avisa e não abre nada</option>
+          <option value="main">⭐ Principal — abre na frente pra assistir</option>
+        </select>
+      </label>
+      <div class="interval">
+        <div class="row">
+          <span>Checar lives a cada</span>
+          <strong id="checkIntervalLabel">30s</strong>
+        </div>
+        <input id="checkInterval" type="range" aria-label="Intervalo de verificação" min="0" max="17" step="1" value="5" />
+        <div class="interval-ends"><span>5s</span><span>4h</span></div>
+        <p class="hint">Abaixo de 30s ele percebe a live mais rápido, mas consulta o serviço de status mais vezes — com muitos canais na lista, pode esbarrar no limite dele. Intervalos longos economizam rede, mas a aba pode demorar pra abrir depois que a live começa.</p>
+      </div>
+      <label class="row">
+        <span>Mensagem no chat ao abrir a live</span>
+        <select id="chatMessageMode">
+          <option value="off">Desligada</option>
+          <option value="fill">Só preencher</option>
+          <option value="send">Enviar automaticamente</option>
+        </select>
+    </label>
+      <input
+        type="text"
+        id="chatMessageText" aria-label="Texto da mensagem no chat"
+        maxlength="200"
+        placeholder="Oi, {canal}! Passando pra deixar o lurk 💜"
+      />
+      <p class="hint">Desligada por padrão. Vale só pro modo 👀 Lurk. Em "Só preencher", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em "Enviar automaticamente", ela manda sozinha e confere se a mensagem apareceu no chat — <strong>{canal}</strong> vira o nome do canal. Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.</p>
+      <label class="row">
+        <span>Horário de silêncio (não abre nem notifica)</span>
+        <input type="checkbox" id="quietEnabled" />
+      </label>
+      <label class="row">
+        <span>Das</span>
+        <input type="time" id="quietStart" aria-label="Início do horário de silêncio" value="23:00" />
+        <span>às</span>
+        <input type="time" id="quietEnd" aria-label="Fim do horário de silêncio" value="07:00" />
+      </label>
+      <label class="row">
+        <span>Esperar sair do fullscreen pra abrir</span>
+        <input type="checkbox" id="deferOnFullscreen" />
+      </label>
+      <label class="row">
+        <span>Máximo de lurks abertos ao mesmo tempo (0 = sem limite)</span>
+        <input type="number" id="maxTabs" min="0" max="50" />
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>Backup</h2>
+      <p class="hint">
+        Salva tua lista de canais (com o modo e a pausa de cada um) e tuas
+        configurações num arquivo no computador. Serve pra trocar de
+        navegador/PC, reinstalar sem perder nada ou guardar uma cópia de
+        segurança.
+      </p>
+      <div class="backup-actions">
+        <button id="exportBackup" type="button">💾 Exportar backup</button>
+        <button id="importReplace" type="button" class="secondary">
+          Importar
+        </button>
+        <input id="backupFile" type="file" accept=".json,application/json" hidden />
+      </div>
+      <p id="backupStatus" class="hint" role="status"></p>
+    </section>
+
+
+    <section class="card">
+      <h2>Analisador (testes)</h2>
+      <label class="row">
+        <span>Registrar log de diagnóstico</span>
+        <input type="checkbox" id="diagnosticEnabled" />
+      </label>
+      <p class="hint">
+        Registra cada evento da extensão (checagens, aberturas, mensagens,
+        fechamentos) com tempo e memória. Escolhe um arquivo — pode ser no
+        Desktop — e cada evento é acrescentado nele na hora. Se o
+        navegador barrar a escrita, o log continua guardado aqui dentro e
+        tu baixa quando quiser.
+      </p>
+      <div class="backup-actions">
+        <button id="chooseLogFile" type="button">📄 Escolher arquivo de log</button>
+        <button id="downloadLog" type="button" class="secondary">Baixar log</button>
+        <button id="clearLog" type="button" class="secondary">Limpar log</button>
+      </div>
+      <p id="logStatus" class="hint" role="status"></p>
+      <pre id="logStats" class="hint"></pre>
+    </section>
+
+    <section class="card">
+      <h2>Como funciona</h2>
+      <ol class="how">
+        <li>No intervalo que tu escolher (padrão 30 segundos, de 5s até 4h no slider), o Lurkerino pergunta se cada canal da lista está ao vivo.</li>
+        <li>Um canal entrou ao vivo → a live carrega numa janelinha pequena, <strong>atrás da janela principal e sem roubar o foco</strong> do que tu tá fazendo.</li>
+        <li>Carregou → a aba é movida pra tua janela principal, em segundo plano, com a <strong>aba mutada</strong> (o player fica com som, pra Twitch te contar como espectador) e na <strong>menor qualidade que aquela live tiver</strong> — ele lê as opções do player e escolhe a menor, seja 160p, 360p ou a que houver.</li>
+        <li>Se vários canais entrarem ao vivo juntos, as janelinhas abrem <strong>uma de cada vez</strong>, em fila.</li>
+        <li>Fechou uma aba de lurk na mão? Ele entende o recado: aquele canal <strong>só volta a abrir amanhã</strong>, mesmo se a live cair e voltar hoje. Abrir o lurk na mão pelo painel/popup ignora isso.</li>
+        <li>Cada canal tem um modo: <strong>👀 Lurk</strong> (abre escondido), <strong>🔔 Só notificar</strong> (só avisa) ou <strong>⭐ Principal</strong> (abre na frente, com som e qualidade automática, pra assistir).</li>
+        <li>Se tu ligar a <strong>mensagem no chat</strong> nas configurações, ela é enviada quando a extensão abre a live sozinha.</li>
+        <li>No <strong>🔔 Só notificar</strong>: quando a live começa, tu recebe a notificação e nada abre — clicar nela abre a live pra assistir, ou tu manda abrir o lurk pelo botão da notificação.</li>
+        <li>Se a aba do canal já estiver aberta, ele não abre outra nem mexe nela.</li>
+        <li>Com algo em <strong>tela cheia no navegador</strong> (um vídeo, por exemplo), as aberturas automáticas esperam numa fila e são disparadas uma por vez quando tu sair do fullscreen. Ele só pergunta ao navegador se alguma janela está em tela cheia — não lê outras abas nem coleta nada.</li>
+      </ol>
+    </section>
+  </main>
+
+  <script src="i18n.js"></script>
+  <script src="common.js"></script>
+  <script src="painel.js"></script>
+</body>
+</html>

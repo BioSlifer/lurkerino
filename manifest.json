@@ -1,0 +1,65 @@
+{
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    },
+    "default_popup": "popup.html",
+    "default_title": "Lurkerino"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "https://www.twitch.tv/*",
+        "https://twitch.tv/*"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "description": "__MSG_appDescription__",
+  "host_permissions": [
+    "https://decapi.me/*",
+    "https://api.ivr.fi/*"
+  ],
+  "icons": {
+    "128": "icons/icon128.png",
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png"
+  },
+  "manifest_version": 3,
+  "name": "__MSG_appName__",
+  "options_ui": {
+    "open_in_tab": true,
+    "page": "painel.html"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "tabs",
+    "notifications",
+    "contextMenus"
+  ],
+  "version": "3.6.3",
+  "default_locale": "pt_BR",
+  "commands": {
+    "check-now": {
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      },
+      "description": "__MSG_cmdCheckNow__"
+    },
+    "close-all-lurks": {
+      "description": "__MSG_cmdCloseAll__"
+    },
+    "pause-all": {
+      "description": "__MSG_cmdPauseAll__"
+    }
+  }
+}

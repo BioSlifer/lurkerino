@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Lurkerino</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <img src="icons/icon48.png" alt="" />
+    <div class="header-text">
+      <h1>Lurkerino</h1>
+      <p id="summary">Carregando…</p>
+    </div>
+    <button id="openPanel" type="button" class="secondary" title="Abrir o painel com a lista de canais numa aba">Painel</button>
+  </header>
+
+  <form id="addForm">
+    <input type="text" id="addInput" aria-label="Adicionar canal" placeholder="Adicionar canal (ex.: nomedocanal)" spellcheck="false" autocomplete="off" />
+    <button type="submit">Adicionar</button>
+  </form>
+
+  <ul id="channelList"></ul>
+  <p id="emptyState" class="empty" hidden>
+    Nenhum canal na lista. Adiciona um aí em cima que o Lurkerino fica de olho
+    e abre o lurk sozinho quando a live começar. 👀
+  </p>
+
+  <details id="settingsBox">
+    <summary>Configurações</summary>
+    <label class="row switch-row">
+      <span>Monitorar os canais</span>
+      <input type="checkbox" id="enabled" />
+    </label>
+    <label class="row">
+      <input type="checkbox" id="preloadWindow" />
+      <span>Carregar primeiro numa janelinha sem foco</span>
+    </label>
+    <label class="row">
+      <input type="checkbox" id="pinTab" />
+      <span>Fixar as abas de lurk</span>
+    </label>
+    <label class="row">
+      <input type="checkbox" id="closeOnOffline" />
+      <span>Fechar a aba quando a live acabar</span>
+    </label>
+    <label class="row">
+      <input type="checkbox" id="notifications" />
+      <span>Avisar também quando abrir um lurk</span>
+    </label>
+    <label class="row">
+      <span>Modo dos canais novos</span>
+      <select id="defaultMode">
+        <option value="lurk">👀 Lurk</option>
+        <option value="notify">🔔 Só notificar</option>
+        <option value="main">⭐ Principal</option>
+      </select>
+    </label>
+    <div class="interval">
+      <div class="row">
+        <span>Checar lives a cada</span>
+        <strong id="checkIntervalLabel">30s</strong>
+      </div>
+      <input id="checkInterval" type="range" aria-label="Intervalo de verificação" min="0" max="17" step="1" value="5" />
+      <div class="interval-ends"><span>5s</span><span>4h</span></div>
+    </div>
+    <label class="row">
+      <span>Mensagem no chat ao abrir a live</span>
+      <select id="chatMessageMode">
+        <option value="off">Desligada</option>
+        <option value="fill">Só preencher</option>
+        <option value="send">Enviar automaticamente</option>
+      </select>
+    </label>
+    <input
+      type="text"
+      id="chatMessageText" aria-label="Texto da mensagem no chat"
+      maxlength="200"
+      placeholder="Oi, {canal}! Passando pra deixar o lurk 💜"
+    />
+    <label class="row">
+      <span>Esperar sair do fullscreen pra abrir</span>
+      <input type="checkbox" id="deferOnFullscreen" />
+    </label>
+    <label class="row">
+      <span>Máximo de lurks abertos (0 = sem limite)</span>
+      <input type="number" id="maxTabs" min="0" max="50" />
+    </label>
+  </details>
+
+  <button id="checkNow" type="button" class="secondary wide">Verificar agora</button>
+
+  <div class="backup-actions">
+    <button id="exportBackup" type="button" class="secondary">💾 Exportar backup</button>
+    <button id="importReplace" type="button" class="secondary">Importar</button>
+    <input id="backupFile" type="file" accept=".json,application/json" hidden />
+  </div>
+  <p id="backupStatus" class="hint" role="status"></p>
+  <p class="hint">
+    Lurk = aba mutada, player com som, menor qualidade da live.
+  </p>
+
+  <script src="i18n.js"></script>
+  <script src="common.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
