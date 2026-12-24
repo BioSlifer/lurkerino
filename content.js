@@ -794,6 +794,75 @@
       const visible = (el) =>
         !!el && !el.disabled && el.offsetParent !== null;
 
+      // REW-06: instrumentação observe-only. Nada aqui muda candidato,
+      // espera, clique ou critério de sucesso — só registra o que viu.
+      const sanitizeLabel = (text) => String(text || "")
+        .replace(/https?:\/\/\S+/gi, " ")
+        .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, " ")
+        .replace(/@\w+/g, " ")
+        .replace(/\d{6,}/g, " ")
+        .replace(/[|=\r\n]+/g, " ")
+        .replace(/\s+/g, " ").trim().slice(0, 60);
+      const campaignHash = (text) => {
+        if (!text) return null;
+        let hash = 5381;
+        for (let i = 0; i < text.length; i++) {
+          hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+        }
+        return hash.toString(36);
+      };
+      const dialogCounts = () => ({
+        modal: document.querySelectorAll(
+          '[role="dialog"], [aria-modal="true"]').length,
+        toast: document.querySelectorAll(
+          '[role="alert"], [role="status"]').length,
+      });
+      const buttonLabel = (button) => sanitizeLabel(
+        (button.getAttribute("aria-label") || "") + " " +
+        (button.textContent || ""));
+      const snapshotPre = (button) => {
+        const counts = dialogCounts();
+        return {
+          rotulo: buttonLabel(button),
+          ariaDisabledPre:
+            button.getAttribute("aria-disabled") === "true",
+          disabledPre: !!button.disabled,
+          seletor: sanitizeLabel(
+            button.getAttribute("data-test-selector") || ""),
+          alvo: sanitizeLabel(button.getAttribute("data-a-target") || ""),
+          temFilho: !!button.querySelector("button"),
+          modalPre: counts.modal > 0,
+          readyState: document.readyState,
+          oculta: document.hidden,
+          msClique: Math.round(performance.now()),
+          _modal: counts.modal, _toast: counts.toast,
+        };
+      };
+      const snapshotPos = (button, pre, labelPre) => {
+        const counts = dialogCounts();
+        const labelPos = buttonLabel(button);
+        return {
+          rotuloPos: labelPos,
+          ariaDisabledPos:
+            button.getAttribute("aria-disabled") === "true",
+          disabledPos: !!button.disabled,
+          presentePos: document.contains(button),
+          visivelPos: visible(button),
+          modalNovo: counts.modal > (pre._modal || 0),
+          toastNovo: counts.toast > (pre._toast || 0),
+          _labelMudou: labelPos !== labelPre,
+        };
+      };
+      const publicDiag = (diag) => {
+        const out = {};
+        for (const [key, value] of Object.entries(diag || {})) {
+          if (!key.startsWith("_") && value != null && value !== "") {
+            out[key] = value;
+          }
+        }
+        return out;
+      };
+
       function findBonusButton() {
         const summary = document.querySelector(
           '[data-test-selector="community-points-summary"]');
@@ -825,22 +894,49 @@
         if (!button || attempted.has(button)) return;
         attempted.add(button);
         bonusBusy = true;
+        const id = attemptId("bonus");
+        const pre = snapshotPre(button);
+        const labelPre = pre.rotulo;
         report({ type: "rewardDetected", kind: "bonus",
-                 login: pathLogin() });
+                 login: pathLogin(), diag: publicDiag(pre) });
         try {
           // Espera curta e reconfere: baú que some sozinho não clica.
+          const waitStarted = Date.now();
           await new Promise((r) => setTimeout(r, 1500));
           const again = findBonusButton();
-          if (!again.button || again.button !== button) return;
+          if (!again.button || again.button !== button) {
+            report({ type: "rewardOutcome", kind: "bonus",
+              login: pathLogin(), source: "live",
+              diag: { motivo: "mudou-antes", mesmoNo: false,
+                esperaPreMs: Date.now() - waitStarted,
+                ...publicDiag(pre) } });
+            return;
+          }
+          // REW-04: assumiu a aba durante a espera? Não clica.
+          if (!config || !config.bonus || config.paused) {
+            report({ type: "rewardOutcome", kind: "bonus",
+              login: pathLogin(), source: "live",
+              diag: { motivo: "config-desligada-antes-clique",
+                esperaPreMs: Date.now() - waitStarted,
+                ...publicDiag(pre) } });
+            return;
+          }
           lastBonusAttempt = Date.now();
-          const id = attemptId("bonus");
+          const clickAt = Date.now();
           button.click();
           await new Promise((r) => setTimeout(r, 2500));
           const after = findBonusButton();
           const ok = !after.button || after.button !== button;
+          const pos = snapshotPos(button, pre, labelPre);
+          const motivo = ok ? "clicado-ok"
+            : pos.modalNovo ? "modal"
+            : pos._labelMudou ? "rotulo-mudou" : "clicado-sem-mudanca";
           report({
-            type: "rewardResult", kind: "bonus", ok,
+            type: "rewardResult", kind: "bonus", ok, reason: motivo,
             login: pathLogin(), source: "live", attemptId: id,
+            diag: { motivo, esperaPreMs: clickAt - waitStarted,
+              confirmacaoMs: Date.now() - clickAt,
+              ...publicDiag(pre), ...publicDiag(pos) },
           });
         } finally { bonusBusy = false; }
       }
@@ -887,22 +983,52 @@
         return clean ? clean.slice(0, 120) : null;
       };
 
-      async function claimOneDrop(candidate, source) {
+      async function claimOneDrop(candidate, source, meta = {}) {
         const { button, card } = candidate;
         attempted.add(button);
         const campaign = campaignNameOf(card);
-        report({ type: "rewardDetected", kind: "drop",
-                 login: pathLogin() });
-        await new Promise((r) => setTimeout(r, 1200));
-        if (!document.contains(button) || !visible(button)) return true;
         const id = attemptId("drop");
+        const pre = { ...snapshotPre(button),
+          campanhaHash: campaignHash(campaign), ...meta };
+        const labelPre = pre.rotulo;
+        report({ type: "rewardDetected", kind: "drop",
+                 login: pathLogin(), diag: publicDiag(pre) });
+        const waitStarted = Date.now();
+        await new Promise((r) => setTimeout(r, 1200));
+        if (!document.contains(button) || !visible(button)) {
+          report({ type: "rewardOutcome", kind: "drop",
+            login: pathLogin(), source,
+            diag: { motivo: "sumiu-antes",
+              esperaPreMs: Date.now() - waitStarted,
+              ...publicDiag(pre) } });
+          return true;
+        }
+        // REW-04: na live, config desligada/assumida durante a espera
+        // cancela o clique. Inventário não muda.
+        if (source === "live" &&
+            (!config || !config.drops || config.paused)) {
+          report({ type: "rewardOutcome", kind: "drop",
+            login: pathLogin(), source,
+            diag: { motivo: "config-desligada-antes-clique",
+              esperaPreMs: Date.now() - waitStarted,
+              ...publicDiag(pre) } });
+          return false;
+        }
+        const clickAt = Date.now();
         button.click();
         await new Promise((r) => setTimeout(r, 2500));
         const ok = !document.contains(button) || !visible(button) ||
           button.disabled;
+        const pos = snapshotPos(button, pre, labelPre);
+        const motivo = ok ? "clicado-ok"
+          : pos.modalNovo ? "modal"
+          : pos._labelMudou ? "rotulo-mudou" : "clicado-sem-mudanca";
         report({
-          type: "rewardResult", kind: "drop", ok,
+          type: "rewardResult", kind: "drop", ok, reason: motivo,
           login: pathLogin(), campaign, source, attemptId: id,
+          diag: { motivo, esperaPreMs: clickAt - waitStarted,
+            confirmacaoMs: Date.now() - clickAt,
+            ...publicDiag(pre), ...publicDiag(pos) },
         });
         return ok;
       }
@@ -957,43 +1083,64 @@
         return Date.now() + ms;
       }
 
-      async function scanInventory() {
+      async function scanInventory(meta = {}) {
         // Espera a página montar (SPA), com teto.
         const started = Date.now();
         while (Date.now() - started < 20000 &&
                !document.querySelector("main, [role='main']")) {
           await new Promise((r) => setTimeout(r, 500));
         }
+        const msAteMain = Date.now() - started;
         await new Promise((r) => setTimeout(r, 2000));
-        const pending = [];
-        const candidates = dropClaimCandidates(document);
-        for (const candidate of candidates.slice(0, 20)) {
-          pending.push({
-            campaign: campaignNameOf(candidate.card),
-            expiresAt: parseExpiryFromText(
-              candidate.card ? candidate.card.textContent : ""),
-          });
-        }
+        const list = dropClaimCandidates(document).slice(0, 20);
+        const pendingOf = (candidate) => ({
+          campaign: campaignNameOf(candidate.card),
+          expiresAt: parseExpiryFromText(
+            candidate.card ? candidate.card.textContent : ""),
+        });
+        const pending = list.map(pendingOf);
         const progress = readProgress();
-        if (config && config.inventory && !config.paused) {
-          for (const candidate of candidates.slice(0, 20)) {
-            await claimOneDrop(candidate, "inventory");
+        const failed = [];
+        let confirmados = 0;
+        const willClaim = !!(config && config.inventory && !config.paused);
+        if (willClaim) {
+          for (let i = 0; i < list.length; i++) {
+            const ok = await claimOneDrop(list[i], "inventory", {
+              indice: i, candidatos: list.length, msAteMain,
+              abaCriada: meta.createdTab === true,
+            });
+            // REW-03: quem falhou continua pendente (antes sumia da
+            // lista porque o recálculo filtrava os já tentados).
+            if (ok) confirmados += 1;
+            else failed.push(pending[i]);
             await new Promise((r) => setTimeout(r, 800));
           }
         }
-        // Pendentes = o que sobrou depois de tentar resgatar.
         const remaining = dropClaimCandidates(document)
-          .slice(0, 20)
-          .map((candidate) => ({
-            campaign: campaignNameOf(candidate.card),
-            expiresAt: parseExpiryFromText(
-              candidate.card ? candidate.card.textContent : ""),
-          }));
+          .slice(0, 20).map(pendingOf);
+        const seen = new Set();
+        const finalPending = (willClaim
+          ? [...failed, ...remaining] : pending)
+          .filter((drop) => {
+            const key = (drop.campaign || "") + "|" + (drop.expiresAt || "");
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
         report({
           type: "inventoryReport",
-          pending: remaining.length ? remaining : pending.filter(
-            (drop) => !(config && config.inventory)),
+          pending: finalPending,
           progress,
+          diag: {
+            motivo: meta.reason || "desconhecido",
+            abaCriada: meta.createdTab === true,
+            msAteMain, candidatos: list.length,
+            tentados: willClaim ? list.length : 0,
+            confirmados, falhas: failed.length,
+            pendentes: finalPending.length,
+            duracaoMs: Date.now() - started,
+            readyState: document.readyState, oculta: document.hidden,
+          },
         });
       }
 
@@ -1035,10 +1182,17 @@
       chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (message.type === "rewardsScan") { refresh(); return; }
         if (message.type === "rewardsConfigChanged") { refresh(); return; }
+        // REW-04: assumiu a aba — relê a config na hora, sem esperar
+        // o alarme de 1 min (que nem manda scan pra aba assumida).
+        if (message.type === "tabAssumed") { refresh(); return; }
         if (message.type === "rewardsInventoryScan") {
           (async () => {
             await loadConfig();
-            if (isInventoryPage()) await scanInventory();
+            if (isInventoryPage()) {
+              await scanInventory({
+                reason: message.reason, createdTab: message.createdTab,
+              });
+            }
           })().catch(() => {});
           return;
         }

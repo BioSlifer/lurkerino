@@ -47,8 +47,9 @@ individualmente, sem sair da lista.
 - Mensagem no chat ao abrir a live (só no modo 👀 Lurk, **desligada por
   padrão**): desligada, só preencher ou enviar automaticamente com
   confirmação. Nunca apaga rascunho seu da caixa do chat.
-- Backup exportar/importar (importar substitui, com prévia de quantos
-  canais serão substituídos na confirmação).
+- Backup exportar/importar (importar substitui lista e configurações,
+  com prévia do que é sensível no arquivo; recompensas e mensagem de
+  chat importam desligadas, pra religar na mão).
 - Atalhos de teclado e menu de contexto "Adicionar ao Lurkerino".
 - Interface em português, inglês e espanhol (segue o idioma do navegador).
 
@@ -101,13 +102,17 @@ não coleta dados de uso.
 - No Vivaldi, o popup nem sempre fecha ao clicar fora (bug conhecido do
   navegador); ele recolhe visualmente.
 
-## Recompensas: baú de pontos + Drops 🎁 (v3.7.0, cartão do painel reorganizado na v3.7.1)
+## Recompensas: baú de pontos + Drops 🎁 (v3.7.0; v3.7.2: import forte + instrumentação)
 
 Resgates automáticos **opt-in, desligados por padrão**, na seção
 **Recompensas** do painel: baú de pontos do canal, Drops na aba da live
 e varredura do inventário de Drops (só com aba da Twitch aberta), com
 pausa geral, exceção por canal e histórico local. Aba assumida pra
-assistir só resgata se o canal estiver com recompensas ligadas.
+assistir só resgata se o canal estiver com recompensas ligadas
+explicitamente — e para de resgatar na hora ao ser assumida. Drop que
+falha continua pendente. A v3.7.2 também traz rede de testes do
+background, retry com espera quando o mute da aba falha e log de
+diagnóstico detalhado dos resgates (só observar, sem mudar o clique).
 
 ⚠️ Automatizar cliques de resgate pode ir contra os Termos da Twitch —
 a conta é tua, liga só se tu aceita o risco. Sem API privada, sem

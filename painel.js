@@ -165,6 +165,16 @@ function render(state, { dashboard = true } = {}) {
     rewardsSelect.value =
       ["on", "off"].includes(channel.rewards) ? channel.rewards : "inherit";
     rewardsSelect.addEventListener("change", async () => {
+      // DA-01: ligar por canal pede a mesma confirmação de Termos
+      // dos globais; cancelar volta o seletor pro valor anterior.
+      if (rewardsSelect.value === "on" &&
+          channel.rewards !== "on" &&
+          !confirm(t("rewardsTermsConfirm"))) {
+        rewardsSelect.value =
+          ["on", "off"].includes(channel.rewards)
+            ? channel.rewards : "inherit";
+        return;
+      }
       render(await send({
         type: "setChannelRewards",
         login: channel.login,

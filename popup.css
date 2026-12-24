@@ -267,22 +267,11 @@ button.mini.mode { padding: 5px 7px; }
   margin-top: 10px;
 }
 .backup-actions button { flex: 1; font-size: 12px; padding: 7px 4px; }
-#backupStatus { min-height: 1.2em; }
+#backupStatus { min-height: 1.2em; white-space: pre-line; }
 
-/* Recolhido: só o cabeçalho aparece; o resto some. */
-body.collapsed #settingsBox,
-body.collapsed #channelList,
-body.collapsed #emptyState,
-body.collapsed #addForm,
-body.collapsed .backup-actions {
-  display: none !important;
-}
-body.collapsed {
-  min-height: 0;
-}
+/* Recolhido (Vivaldi): só o cabeçalho aparece. Regra invertida
+   (UX-01): elemento novo nasce escondido, em vez de vazar clicável. */
+body.collapsed > :not(header) { display: none !important; }
+body.collapsed { min-height: 0; }
 
 :focus-visible { outline: 2px solid #a970ff; outline-offset: 2px; }
-
-body.collapsed #checkNow,
-body.collapsed #backupStatus,
-body.collapsed .hint { display: none; }

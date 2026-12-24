@@ -162,6 +162,16 @@ const LURKERINO_STRINGS = {
     rewardHistFail: "falhou",
     rewardsPopupSummary: "🎁 Hoje: {bonus} baú(s) · {drops} Drop(s)",
     backupRewardsWarning: "⚠️ Esse backup liga resgates automáticos (baú/Drops).",
+    backupImportOff: "⚠️ Recompensas e mensagem de chat serão importadas DESLIGADAS; religue manualmente se quiser.",
+    backupSensitiveRewards: "• Recompensas ligadas no arquivo: {list}",
+    backupSensitiveChannelRewards: "• Recompensas ligadas por canal ({count}): {list}",
+    backupSensitiveChat: "• Mensagem de chat ({mode}): \"{text}\"",
+    backupSensitiveDiagnostic: "• Log de diagnóstico ligado",
+    backupSensitiveDefaultMode: "• Modo padrão de canal novo: {mode}",
+    backupSensitiveModes: "• Canais ⭐ principal: {main} · 🔔 só notificar: {notify}",
+    backupSensitiveInterval: "• Intervalo de verificação: {sec}s",
+    backupSensitiveMaxTabs: "• Máximo de lurks: {value}",
+    backupSensitiveFlags: "• Também ligados: {list}",
   },
   en: {
     suggestedChatMessage: "Hi, {canal}! Just dropping by to lurk 💜",
@@ -303,6 +313,16 @@ const LURKERINO_STRINGS = {
     rewardHistFail: "failed",
     rewardsPopupSummary: "🎁 Today: {bonus} chest(s) · {drops} Drop(s)",
     backupRewardsWarning: "⚠️ This backup turns on automatic claims (chest/Drops).",
+    backupImportOff: "⚠️ Rewards and the chat message will be imported OFF; turn them back on manually if you want.",
+    backupSensitiveRewards: "• Rewards on in the file: {list}",
+    backupSensitiveChannelRewards: "• Per-channel rewards on ({count}): {list}",
+    backupSensitiveChat: "• Chat message ({mode}): \"{text}\"",
+    backupSensitiveDiagnostic: "• Diagnostic log on",
+    backupSensitiveDefaultMode: "• Default mode for new channels: {mode}",
+    backupSensitiveModes: "• ⭐ main channels: {main} · 🔔 notify-only: {notify}",
+    backupSensitiveInterval: "• Check interval: {sec}s",
+    backupSensitiveMaxTabs: "• Max lurks: {value}",
+    backupSensitiveFlags: "• Also on: {list}",
   },
   es: {
     suggestedChatMessage: "¡Hola, {canal}! Paso a dejar el lurk 💜",
@@ -445,6 +465,16 @@ const LURKERINO_STRINGS = {
     rewardHistFail: "falló",
     rewardsPopupSummary: "🎁 Hoy: {bonus} cofre(s) · {drops} Drop(s)",
     backupRewardsWarning: "⚠️ Esta copia activa reclamos automáticos (cofre/Drops).",
+    backupImportOff: "⚠️ Las recompensas y el mensaje de chat se importarán APAGADOS; vuelve a activarlos a mano si quieres.",
+    backupSensitiveRewards: "• Recompensas activas en el archivo: {list}",
+    backupSensitiveChannelRewards: "• Recompensas por canal activas ({count}): {list}",
+    backupSensitiveChat: "• Mensaje de chat ({mode}): \"{text}\"",
+    backupSensitiveDiagnostic: "• Registro de diagnóstico activo",
+    backupSensitiveDefaultMode: "• Modo por defecto de canal nuevo: {mode}",
+    backupSensitiveModes: "• Canales ⭐ principal: {main} · 🔔 solo notificar: {notify}",
+    backupSensitiveInterval: "• Intervalo de verificación: {sec}s",
+    backupSensitiveMaxTabs: "• Máximo de lurks: {value}",
+    backupSensitiveFlags: "• También activos: {list}",
   },
 };
 
@@ -467,6 +497,15 @@ function t(key, vars) {
 const LURKERINO_STATIC = {
   en: {
     "Carregando…": "Loading…",
+    "Adicionar canal": "Add channel",
+    "Intervalo de verificação": "Check interval",
+    "Texto da mensagem no chat": "Chat message text",
+    "Buscar canal": "Search channel",
+    "Filtrar canais": "Filter channels",
+    "Início do horário de silêncio": "Quiet hours start",
+    "Fim do horário de silêncio": "Quiet hours end",
+    "Lurk = aba mutada, player com som, menor qualidade da live.":
+      "Lurk = muted tab, player with sound, lowest stream quality.",
     Painel: "Panel",
     "Abrir o painel com a lista de canais numa aba":
       "Open the panel with the channel list in a tab",
@@ -502,8 +541,6 @@ const LURKERINO_STATIC = {
     Desligada: "Off",
     "Só preencher": "Fill only",
     "Enviar automaticamente": "Send automatically",
-    "Desligado por padrão. Ligado, quando a extensão abrir uma live sozinha (lurk ou principal), ela manda esse texto no chat do canal —":
-      "Off by default. When on, whenever the extension opens a stream by itself (lurk or main), it sends this text to the channel chat —",
     "vira o nome do canal. Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.":
       "becomes the channel name. It doesn't send when you open manually or in a tab that was already open. The message is included in the backup.",
     "Esperar sair do fullscreen pra abrir":
@@ -513,8 +550,6 @@ const LURKERINO_STATIC = {
     "Máximo de lurks abertos ao mesmo tempo (0 = sem limite)":
       "Max lurks open at the same time (0 = no limit)",
     "Verificar agora": "Check now",
-    "Verificação a cada ~30 segundos. Lurk = aba mutada, player com som, menor qualidade da live.":
-      "Checks on the interval you pick. Lurk = tab muted, player with sound, lowest stream quality.",
     "Adicionar canais": "Add channels",
     "Nome do canal, link da Twitch, ou vários separados por vírgula":
       "Channel name, Twitch link, or several separated by commas",
@@ -529,7 +564,6 @@ const LURKERINO_STATIC = {
     "Importar": "Import",
     "Como funciona": "How it works",
     "Lurkerino — Meus canais": "Lurkerino — My channels",
-    "Carregando…": "Loading…",
     "Atividade recente": "Recent activity",
     "Buscar e ações rápidas": "Search and quick actions",
     "Todos": "All",
@@ -565,7 +599,7 @@ const LURKERINO_STATIC = {
     "📄 Escolher arquivo de log": "📄 Choose log file",
     "Baixar log": "Download log",
     "Limpar log": "Clear log",
-    "Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat —": "Only for 👀 Lurk mode. In \"Fill only\", when the extension opens the stream by itself, it types this text into the chat box and you send it manually. In \"Send automatically\", it sends by itself and checks the message appeared in chat —",
+    "Desligada por padrão. Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat —": "Off by default. Only for 👀 Lurk mode. In \"Fill only\", when the extension opens the stream by itself, it types this text into the chat box and you send it manually. In \"Send automatically\", it sends by itself and checks the message appeared in chat —",
     "No intervalo que tu escolher (padrão 30 segundos, de 5s até 4h no slider), o Lurkerino pergunta se cada canal da lista está ao vivo.": "At the interval you choose (default 30 seconds, 5s to 4h on the slider), Lurkerino asks whether each listed channel is live.",
     "Um canal entrou ao vivo → a live carrega numa janelinha pequena,": "A channel went live → the stream loads in a small window,",
     "atrás da janela principal e sem roubar o foco": "behind the main window without stealing focus",
@@ -597,6 +631,15 @@ const LURKERINO_STATIC = {
   },
   es: {
     "Carregando…": "Cargando…",
+    "Adicionar canal": "Agregar canal",
+    "Intervalo de verificação": "Intervalo de verificación",
+    "Texto da mensagem no chat": "Texto del mensaje en el chat",
+    "Buscar canal": "Buscar canal",
+    "Filtrar canais": "Filtrar canales",
+    "Início do horário de silêncio": "Inicio del horario de silencio",
+    "Fim do horário de silêncio": "Fin del horario de silencio",
+    "Lurk = aba mutada, player com som, menor qualidade da live.":
+      "Lurk = pestaña silenciada, reproductor con sonido, menor calidad del directo.",
     Painel: "Panel",
     "Abrir o painel com a lista de canais numa aba":
       "Abrir el panel con la lista de canales en una pestaña",
@@ -634,8 +677,6 @@ const LURKERINO_STATIC = {
     Desligada: "Desactivado",
     "Só preencher": "Solo rellenar",
     "Enviar automaticamente": "Enviar automáticamente",
-    "Desligado por padrão. Ligado, quando a extensão abrir uma live sozinha (lurk ou principal), ela manda esse texto no chat do canal —":
-      "Apagado por defecto. Encendido, cuando la extensión abre un directo sola (lurk o principal), manda este texto al chat del canal —",
     "vira o nome do canal. Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.":
       "se convierte en el nombre del canal. No manda cuando abres a mano ni en una pestaña ya abierta. El mensaje va en el backup.",
     "Esperar sair do fullscreen pra abrir":
@@ -645,8 +686,6 @@ const LURKERINO_STATIC = {
     "Máximo de lurks abertos ao mesmo tempo (0 = sem limite)":
       "Máximo de lurks abiertos a la vez (0 = sin límite)",
     "Verificar agora": "Verificar ahora",
-    "Verificação a cada ~30 segundos. Lurk = aba mutada, player com som, menor qualidade da live.":
-      "Verifica en el intervalo que elijas. Lurk = pestaña silenciada, reproductor con sonido, menor calidad del directo.",
     "Adicionar canais": "Agregar canales",
     "Nome do canal, link da Twitch, ou vários separados por vírgula":
       "Nombre del canal, enlace de Twitch, o varios separados por comas",
@@ -661,7 +700,6 @@ const LURKERINO_STATIC = {
     "Importar": "Importar",
     "Como funciona": "Cómo funciona",
     "Lurkerino — Meus canais": "Lurkerino — Mis canales",
-    "Carregando…": "Cargando…",
     "Atividade recente": "Actividad reciente",
     "Buscar e ações rápidas": "Buscar y acciones rápidas",
     "Todos": "Todos",
@@ -725,7 +763,7 @@ const LURKERINO_STATIC = {
     "Com algo em": "Con algo en",
     "tela cheia no navegador": "pantalla completa en el navegador",
     "(um vídeo, por exemplo), as aberturas automáticas esperam numa fila e são disparadas uma por vez quando tu sair do fullscreen. Ele só pergunta ao navegador se alguma janela está em tela cheia — não lê outras abas nem coleta nada.": "(un video, por ejemplo), las aperturas automáticas esperan en una fila y se disparan una por vez al salir de pantalla completa. Solo pregunta al navegador si alguna ventana está en pantalla completa — no lee otras pestañas ni recopila nada.",
-    "Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat —": "Solo para el modo 👀 Lurk. En \"Solo rellenar\", cuando la extensión abre el directo sola, escribe este texto en la caja del chat y lo envías manualmente. En \"Enviar automáticamente\", lo manda sola y verifica que el mensaje apareció en el chat —",
+    "Desligada por padrão. Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat —": "Apagado por defecto. Solo para el modo 👀 Lurk. En \"Solo rellenar\", cuando la extensión abre el directo sola, escribe este texto en la caja del chat y lo envías manualmente. En \"Enviar automáticamente\", lo manda sola y verifica que el mensaje apareció en el chat —",
   },
 };
 
@@ -752,8 +790,8 @@ function applyStaticI18n() {
     const translated = map[normalize(node.textContent)];
     if (translated) node.textContent = translated;
   }
-  for (const el of document.querySelectorAll("[placeholder], [title]")) {
-    for (const attr of ["placeholder", "title"]) {
+  for (const el of document.querySelectorAll("[placeholder], [title], [aria-label]")) {
+    for (const attr of ["placeholder", "title", "aria-label"]) {
       const value = el.getAttribute(attr);
       if (value && map[normalize(value)]) {
         el.setAttribute(attr, map[normalize(value)]);

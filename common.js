@@ -384,13 +384,74 @@ function setupBackup(els, onState) {
       count: validLogins.size,
       current: currentState.channels.length,
     });
-    if (backup.settings && backup.settings.chatMessageMode === "send") {
-      message += " " + t("backupChatSendWarning");
+    // DA-01: prévia lista tudo que é sensível no arquivo; recompensas
+    // e chat importam desligados de qualquer forma (import forte).
+    const bs = backup.settings || {};
+    const sensitive = [];
+    const rewardNames = [
+      ["claimBonus", "baú"], ["claimDrops", "Drops"],
+      ["claimDropsInventory", "inventário"],
+    ].filter(([key]) => bs[key] === true).map(([, name]) => name);
+    if (rewardNames.length) {
+      sensitive.push(t("backupSensitiveRewards", {
+        list: rewardNames.join(", "),
+      }));
     }
-    if (backup.settings && (backup.settings.claimBonus ||
-        backup.settings.claimDrops || backup.settings.claimDropsInventory)) {
-      message += " " + t("backupRewardsWarning");
+    const channelRewardsOn = backup.channels
+      .filter((c) => c && c.rewards === "on" &&
+        typeof c.login === "string")
+      .map((c) => c.login.trim().toLowerCase());
+    if (channelRewardsOn.length) {
+      const shown = channelRewardsOn.slice(0, 5).join(", ") +
+        (channelRewardsOn.length > 5
+          ? " +" + (channelRewardsOn.length - 5) : "");
+      sensitive.push(t("backupSensitiveChannelRewards", {
+        count: channelRewardsOn.length, list: shown,
+      }));
     }
+    if (["fill", "send"].includes(bs.chatMessageMode) ||
+        bs.chatMessageEnabled === true) {
+      sensitive.push(t("backupSensitiveChat", {
+        mode: bs.chatMessageMode || "send",
+        text: String(bs.chatMessageText || "").slice(0, 80),
+      }));
+    }
+    if (bs.diagnosticEnabled === true) {
+      sensitive.push(t("backupSensitiveDiagnostic"));
+    }
+    if (["notify", "main"].includes(bs.defaultMode)) {
+      sensitive.push(t("backupSensitiveDefaultMode", {
+        mode: bs.defaultMode,
+      }));
+    }
+    const mainCount = backup.channels.filter(
+      (c) => c && c.mode === "main").length;
+    const notifyCount = backup.channels.filter(
+      (c) => c && c.mode === "notify").length;
+    if (mainCount || notifyCount) {
+      sensitive.push(t("backupSensitiveModes", {
+        main: mainCount, notify: notifyCount,
+      }));
+    }
+    if (Number.isFinite(bs.checkIntervalSec) &&
+        bs.checkIntervalSec < 30) {
+      sensitive.push(t("backupSensitiveInterval", {
+        sec: Math.max(5, Math.round(bs.checkIntervalSec)),
+      }));
+    }
+    if (bs.maxTabs != null) {
+      sensitive.push(t("backupSensitiveMaxTabs", {
+        value: bs.maxTabs === 0 ? "∞" : bs.maxTabs,
+      }));
+    }
+    const flags = [
+      ["pinTab", "fixar abas"], ["closeOnOffline", "fechar ao acabar"],
+    ].filter(([key]) => bs[key] === true).map(([, name]) => name);
+    if (flags.length) {
+      sensitive.push(t("backupSensitiveFlags", { list: flags.join(", ") }));
+    }
+    if (sensitive.length) message += "\n\n" + sensitive.join("\n");
+    message += "\n\n" + t("backupImportOff");
     if (location.pathname.endsWith("popup.html")) {
       armedBackup = backup;
       say(message + " " + t("backupConfirmAgain"));

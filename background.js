@@ -167,6 +167,38 @@ function logEvent(type, details = {}) {
   return logQueue;
 }
 
+// REW-06: diagnóstico de recompensas vindo do content — só campos
+// conhecidos, escalares planos e sanitizados (o log é chave=valor sem
+// escape; nada de texto cru de modal/chat/conta).
+const DIAG_KEYS = [
+  "motivo", "msClique", "msScan", "esperaPreMs", "confirmacaoMs",
+  "rotulo", "rotuloPos", "ariaDisabledPre", "ariaDisabledPos",
+  "disabledPre", "disabledPos", "visivelPos", "presentePos",
+  "modalNovo", "toastNovo", "modalPre", "readyState", "oculta",
+  "msAteMain", "candidatos", "indice", "tentados", "confirmados",
+  "falhas", "pendentes", "duracaoMs", "abaCriada", "campanhaHash",
+  "seletor", "alvo", "temFilho", "mesmoNo",
+];
+function diagFields(message) {
+  const diag = message && message.diag;
+  if (!diag || typeof diag !== "object") return {};
+  const out = {};
+  for (const key of DIAG_KEYS) {
+    const value = diag[key];
+    if (value == null) continue;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      out[key] = Math.round(value);
+    } else if (typeof value === "boolean") {
+      out[key] = value;
+    } else if (typeof value === "string") {
+      const clean = value.replace(/[|=\r\n]+/g, " ")
+        .replace(/\s+/g, " ").trim().slice(0, 60);
+      if (clean) out[key] = clean;
+    }
+  }
+  return out;
+}
+
 // Histórico de eventos (dashboard): últimos 500, só local.
 let historyQueue = Promise.resolve();
 function recordHistory(type, login) {
@@ -220,6 +252,9 @@ function newChannel(login, mode = "lurk") {
     tabId: null,
     openedByExt: false,
     assumedTabId: null, // aba de lurk que o usuário assumiu pra assistir
+    formerAssumedTabId: null, // aba assumida de live anterior: não readotar sozinho (BG-01)
+    muteFailCount: 0, // falhas de mute nesta live (BG-06)
+    muteRetryAt: 0, // próxima tentativa de abertura após mute falhar
     wantsOpen: false, // ao vivo, mas esperando vaga/fila pra abrir
     suppressedUntil: 0, // fechou o lurk na mão: só reabre depois disso
     rewards: "inherit", // recompensas neste canal: inherit | on | off
@@ -237,14 +272,15 @@ async function getData() {
     "preloadQueue",
     "deferredQueue",
   ]);
-  const settings = { ...DEFAULT_SETTINGS, ...(stored.settings || {}) };
+  const rawSettings = stored.settings || {};
+  const settings = { ...DEFAULT_SETTINGS, ...rawSettings };
   diagnosticCache = settings.diagnosticEnabled === true;
   settings.checkIntervalSec = clampInterval(settings.checkIntervalSec);
-  // Migração: quem tinha a mensagem ligada cai no envio automático.
-  if (!["off", "fill", "send"].includes(settings.chatMessageMode)) {
-    // Migração de versões antigas/backups com chatMessageEnabled.
+  // Migração (CH-03): testar o valor BRUTO salvo — o misturado com o
+  // padrão já vem "off" válido e a migração nunca disparava.
+  if (!["off", "fill", "send"].includes(rawSettings.chatMessageMode)) {
     settings.chatMessageMode =
-      stored.settings && stored.settings.chatMessageEnabled ? "send" : "off";
+      rawSettings.chatMessageEnabled === true ? "send" : "off";
   }
   delete settings.chatMessageEnabled;
   let channels = stored.channels;
@@ -265,6 +301,14 @@ async function getData() {
       if (!["notify", "main"].includes(channel.mode)) channel.mode = "lurk";
       if (!["on", "off"].includes(channel.rewards)) channel.rewards = "inherit";
       if (channel.assumedTabId !== channel.tabId) channel.assumedTabId = null;
+      if (!Number.isFinite(channel.formerAssumedTabId) ||
+          channel.formerAssumedTabId === channel.tabId) {
+        channel.formerAssumedTabId = null;
+      }
+      channel.muteFailCount = Number.isFinite(channel.muteFailCount)
+        ? Math.max(0, Math.min(5, channel.muteFailCount)) : 0;
+      channel.muteRetryAt = Number.isFinite(channel.muteRetryAt)
+        ? channel.muteRetryAt : 0;
       channel.enabled = channel.enabled !== false;
       channel.favorite = channel.favorite === true;
       if (!isTwitchCdnUrl(channel.avatarUrl)) channel.avatarUrl = null;
@@ -584,12 +628,13 @@ async function queueChatText(tabId, login, text, mode, extra = {}) {
   });
 }
 
-async function findChannelTab(login) {
+async function findChannelTab(login, excludeTabId = null) {
   const tabs = await chrome.tabs.query({
     url: ["*://www.twitch.tv/" + login + "*", "*://twitch.tv/" + login + "*"],
   });
   return (
     tabs.find((tab) => {
+      if (excludeTabId != null && tab.id === excludeTabId) return false;
       try {
         const url = new URL(tab.url);
         const pathname = url.pathname.toLowerCase();
@@ -822,6 +867,30 @@ async function openMainTab(channel, { chat = false } = {}) {
   return tab;
 }
 
+// BG-06: mute falhou na abertura automática — agenda nova tentativa
+// com espera crescente e teto de 5 por live, em vez de perder o lurk
+// em silêncio. Sucesso zera o contador.
+function registerOpenResult(channel, result, manual = false) {
+  if (!result) return;
+  if (["existing", "main", "preloading", "opened"].includes(result.status)) {
+    channel.muteFailCount = 0;
+    channel.muteRetryAt = 0;
+    return;
+  }
+  if (result.status !== "mute-failed" || manual) return;
+  channel.muteFailCount = (channel.muteFailCount || 0) + 1;
+  if (channel.muteFailCount >= 5) {
+    channel.wantsOpen = false;
+    channel.muteRetryAt = 0;
+    logEvent("mute-retry-esgotado", { canal: channel.login });
+  } else {
+    const waits = [30, 60, 120, 240];
+    channel.muteRetryAt =
+      Date.now() + waits[channel.muteFailCount - 1] * 1000;
+    channel.wantsOpen = true;
+  }
+}
+
 // Tenta abrir o canal no modo dele. Lurk respeita fila da janelinha (uma
 // por vez) e o limite de abas simultâneas; principal abre direto na
 // frente. Muta o objeto channel; quem chama salva.
@@ -836,7 +905,8 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
       channel.lastChatMessageOk &&
       Date.now() - (channel.lastChatMessageAt || 0) < 24 * 60 * 60 * 1000
     );
-  const existing = await findChannelTab(channel.login);
+  const existing = await findChannelTab(
+    channel.login, manual ? null : channel.formerAssumedTabId);
   if (existing) {
     const wasOurs = channel.tabId === existing.id && channel.openedByExt;
     let markedOurs = false;
@@ -847,6 +917,7 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
     channel.tabId = existing.id;
     channel.openedByExt = wasOurs || markedOurs;
     channel.wantsOpen = false;
+    channel.formerAssumedTabId = null;
     // Aba de lurk ativa ou desmutada = usuário assistindo nela:
     // marca como assumida pra nunca remutar/repreparar.
     if (channel.openedByExt && effectiveMode === "lurk" &&
@@ -856,6 +927,9 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
       if (!storedPending.pendingMove ||
           storedPending.pendingMove.tabId !== existing.id) {
         channel.assumedTabId = existing.id;
+        // REW-04: avisa já, pra recompensa reler a config de assumida.
+        chrome.tabs.sendMessage(existing.id, { type: "tabAssumed" })
+          .catch(() => {});
       }
     }
     if (effectiveMode === "main") {
@@ -870,6 +944,7 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
   logEvent("abrir", { canal: channel.login, modo: effectiveMode, manual, chat: wantsChat });
   if (effectiveMode === "main") {
     const tab = await openMainTab(channel);
+    channel.formerAssumedTabId = null;
     recordHistory("lurk", channel.login);
     return { status: "main", tabId: tab.id };
   }
@@ -901,6 +976,7 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
     const tab = await openInPreloadWindow(channel, settings, { chat: wantsChat, openChat: manual });
     if (tab === false) return { status: "mute-failed" };
     if (tab) {
+      channel.formerAssumedTabId = null;
       if (wantsChat) await queueChatMessage(tab.id, channel, settings);
       recordHistory("lurk", channel.login);
       if (!manual && settings.notifications) notifyLive(channel, true);
@@ -911,6 +987,7 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
 
   const tab = await openDirectTab(channel, settings, { chat: wantsChat, openChat: manual });
   if (tab === false) return { status: "mute-failed" };
+  channel.formerAssumedTabId = null;
   if (wantsChat) await queueChatMessage(tab.id, channel, settings);
   recordHistory("lurk", channel.login);
   if (!manual && settings.notifications) notifyLive(channel, false);
@@ -947,6 +1024,7 @@ async function processQueue() {
       const result = await attemptOpen(channel, data.settings, data.channels, {
         manual: next.manual,
       });
+      registerOpenResult(channel, result, next.manual);
       await saveChannels(data.channels);
       if (result.status === "limit") return;
       if (["preloading", "opened", "main"].includes(result.status)) return;
@@ -1200,6 +1278,8 @@ async function dispatchDeferred() {
   channel.lastCheck = Date.now();
   if (!status.live) {
     channel.wantsOpen = false;
+    channel.muteFailCount = 0;
+    channel.muteRetryAt = 0;
     await saveChannels(data.channels);
     return;
   }
@@ -1207,10 +1287,13 @@ async function dispatchDeferred() {
     notifyOnly(channel, data.settings);
     channel.wantsOpen = false;
   } else if (channel.tabId == null) {
-    const result = await withOpenLock(() =>
-      attemptOpen(channel, data.settings, data.channels));
-    if (["limit", "mute-failed"].includes(result.status)) {
-      channel.wantsOpen = true;
+    if (Date.now() < (channel.muteRetryAt || 0)) {
+      channel.wantsOpen = true; // BG-06: esperando o backoff do mute
+    } else {
+      const result = await withOpenLock(() =>
+        attemptOpen(channel, data.settings, data.channels));
+      registerOpenResult(channel, result);
+      if (result.status === "limit") channel.wantsOpen = true;
     }
   } else {
     channel.wantsOpen = false;
@@ -1372,10 +1455,16 @@ async function checkLiveInner() {
         (wasLive !== true || channel.wantsOpen) &&
         channel.tabId == null
       ) {
-        toOpen.push(channel);
+        if (Date.now() < (channel.muteRetryAt || 0)) {
+          channel.wantsOpen = true; // BG-06: backoff do mute
+        } else {
+          toOpen.push(channel);
+        }
       }
     } else if (wasLive === true) {
       channel.wantsOpen = false;
+      channel.muteFailCount = 0;
+      channel.muteRetryAt = 0;
       const stored = await chrome.storage.local.get("preloadQueue");
       const queue = (stored.preloadQueue || []).filter(
         (item) => item.login !== channel.login
@@ -1383,7 +1472,13 @@ async function checkLiveInner() {
       await chrome.storage.local.set({ preloadQueue: queue });
       if (channel.tabId != null && isUserAssumedTab(channel, channel.tabId)) {
         // Live acabou na aba que o usuário assumiu: não fecha a aba
-        // dele; ela vira aba normal e o próximo lurk abre outra.
+        // dele; ela vira aba normal e o próximo lurk abre outra
+        // (BG-01: soltar o tabId e lembrar a aba pra não readotar).
+        channel.formerAssumedTabId = channel.tabId;
+        chrome.tabs.sendMessage(channel.tabId, {
+          type: "rewardsConfigChanged",
+        }).catch(() => {});
+        channel.tabId = null;
         channel.openedByExt = false;
         channel.assumedTabId = null;
       } else if (settings.closeOnOffline && channel.openedByExt && channel.tabId != null) {
@@ -1491,7 +1586,10 @@ async function checkLiveInner() {
     for (const channel of toNotify) notifyOnly(channel, settings);
     for (const channel of toOpen) {
       try {
-        await withOpenLock(() => attemptOpen(channel, settings, channels));
+        const result = await withOpenLock(() =>
+          attemptOpen(channel, settings, channels));
+        registerOpenResult(channel, result);
+        if (result.status === "limit") channel.wantsOpen = true;
       } catch (error) {
         logEvent("abrir-falhou", {
           canal: channel.login, erro: String(error),
@@ -1673,6 +1771,7 @@ function recordReward(entry) {
       campaign: entry.campaign ? String(entry.campaign).slice(0, 120) : null,
       ok: entry.ok === true,
       source: entry.source || "live",
+      reason: entry.reason ? String(entry.reason).slice(0, 40) : null,
       attemptId: entry.attemptId || null,
     });
     await chrome.storage.local.set({
@@ -1761,15 +1860,22 @@ async function rewardsScanTabs() {
 // aberta. Não duplica inventário que o usuário já tenha aberto (usa
 // aquela aba, sem fechar); senão cria aba inativa e fecha só ela.
 async function runInventoryScan(reason = "alarm") {
-  if (inventoryScanRunning) return { skipped: "running" };
+  if (inventoryScanRunning) {
+    logEvent("inventario-varredura", { resultado: "ignorado-rodando", motivoScan: reason });
+    return { skipped: "running" };
+  }
   const data = await getData();
   if (!rewardEnabledForChannel(data.settings, null, "inventory")) {
+    logEvent("inventario-varredura", { resultado: "ignorado-desligado", motivoScan: reason });
     return { skipped: "off" };
   }
   const tabs = await chrome.tabs.query({
     url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
   }).catch(() => []);
-  if (!tabs.length) return { skipped: "no-twitch-tab" };
+  if (!tabs.length) {
+    logEvent("inventario-varredura", { resultado: "ignorado-sem-aba-twitch", motivoScan: reason });
+    return { skipped: "no-twitch-tab" };
+  }
   inventoryScanRunning = true;
   let createdTabId = null;
   try {
@@ -1801,12 +1907,17 @@ async function runInventoryScan(reason = "alarm") {
       try {
         await chrome.tabs.sendMessage(target.id, {
           type: "rewardsInventoryScan", reason,
+          createdTab: createdTabId != null,
         });
         sent = true;
       } catch {
         await new Promise((r) => setTimeout(r, 2000));
       }
     }
+    logEvent("inventario-varredura", {
+      resultado: sent ? "enviada" : "nao-entregue",
+      motivoScan: reason, abaCriada: createdTabId != null,
+    });
     if (!sent) {
       notifyReward("inventory-fail", t("rewardDropFailTitle"),
         t("rewardInventoryFailBody"));
@@ -1837,6 +1948,7 @@ async function runInventoryScan(reason = "alarm") {
 }
 
 async function handleInventoryReport(message, senderTabId) {
+  logEvent("inventario-relatorio", { ...diagFields(message) });
   const pending = Array.isArray(message.pending)
     ? message.pending.slice(0, 50) : [];
   const progress = Array.isArray(message.progress)
@@ -1922,7 +2034,9 @@ function sanitizeImportedChannel(raw) {
   const channel = newChannel(login, raw.mode);
   channel.enabled = raw.enabled !== false;
   channel.favorite = raw.favorite === true;
-  if (["on", "off"].includes(raw.rewards)) channel.rewards = raw.rewards;
+  // DA-01 (import forte): "on" por canal não entra pelo backup —
+  // recompensa só religa na mão, com confirmação de Termos.
+  if (raw.rewards === "off") channel.rewards = "off";
   if (typeof raw.displayName === "string" && raw.displayName.trim()) {
     channel.displayName = raw.displayName.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 50);
   }
@@ -1980,11 +2094,8 @@ async function importBackup(backup) {
         ? rawSettings.defaultMode
         : "lurk",
       deferOnFullscreen: rawSettings.deferOnFullscreen !== false,
-      chatMessageMode: ["fill", "send"].includes(rawSettings.chatMessageMode)
-        ? rawSettings.chatMessageMode
-        : rawSettings.chatMessageEnabled === true
-          ? "send"
-          : "off",
+      // DA-01: mensagem de chat importa DESLIGADA (texto preservado).
+      chatMessageMode: "off",
       chatMessageText: String(rawSettings.chatMessageText || "")
         .replace(/[\r\n]+/g, " ")
         .slice(0, 200),
@@ -1994,10 +2105,11 @@ async function importBackup(backup) {
         ? rawSettings.quietStart : "23:00",
       quietEnd: /^([01]\d|2[0-3]):[0-5]\d$/.test(rawSettings.quietEnd || "")
         ? rawSettings.quietEnd : "07:00",
-      claimBonus: rawSettings.claimBonus === true,
-      claimDrops: rawSettings.claimDrops === true,
-      claimDropsInventory: rawSettings.claimDropsInventory === true,
-      rewardsPaused: rawSettings.rewardsPaused === true,
+      // DA-01: recompensas importam DESLIGADAS, sempre.
+      claimBonus: false,
+      claimDrops: false,
+      claimDropsInventory: false,
+      rewardsPaused: false,
       maxTabs: clampMaxTabs(rawSettings.maxTabs),
       checkIntervalSec: clampInterval(rawSettings.checkIntervalSec),
     });
@@ -2014,6 +2126,14 @@ async function importBackup(backup) {
     });
     await ensureAlarm(settings);
     await ensureRewardsAlarms(settings);
+    // Abas abertas releem a config já (nada de clicar com config velha).
+    for (const channel of imported) {
+      if (channel.tabId != null) {
+        chrome.tabs.sendMessage(channel.tabId, {
+          type: "rewardsConfigChanged",
+        }).catch(() => {});
+      }
+    }
     added = imported.length;
   }
   const state = await checkLive();
@@ -2291,6 +2411,10 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
     delete pendingChats[tabId];
   });
   for (const channel of data.channels) {
+    if (channel.formerAssumedTabId === tabId) {
+      channel.formerAssumedTabId = null;
+      changed = true;
+    }
     if (channel.tabId === tabId) {
       if (channel.openedByExt && !wasAutoClose &&
           !isUserAssumedTab(channel, tabId)) {
@@ -2340,7 +2464,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         "chatMessageResult", "qualityResult", "getPendingChat",
         "confirmTabMuted", "playerReady", "tabAssumedByUser",
         "getRewardsConfig", "rewardResult", "rewardDetected",
-        "inventoryReport", "rewardSelectorHealth",
+        "inventoryReport", "rewardSelectorHealth", "rewardOutcome",
       ];
       if (contentTypes.includes(message.type) ? !fromTwitchTab
           : !fromExtensionPage) {
@@ -2487,6 +2611,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
           logEvent("recompensa-detectada", {
             tipo: message.kind, canal: message.login || "?",
+            ...diagFields(message),
           });
           sendResponse({});
           break;
@@ -2499,11 +2624,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             campaign: message.campaign || null,
             ok: message.ok === true,
             source: message.source || "live",
+            reason: message.reason || null,
             attemptId: message.attemptId || null,
           });
           logEvent("recompensa", {
             tipo: kind, canal: message.login || "?",
             ok: message.ok === true, fonte: message.source || "live",
+            ...diagFields(message),
           });
           if (recorded && kind === "drop") {
             if (message.ok === true) {
@@ -2519,6 +2646,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
           }
           sendResponse({ recorded });
+          break;
+        }
+        case "rewardOutcome": {
+          // REW-06: desfecho sem clique — só log, sem histórico/aviso.
+          logEvent("recompensa-sem-clique", {
+            tipo: message.kind === "bonus" ? "bonus" : "drop",
+            canal: message.login || "?",
+            fonte: message.source || "live",
+            ...diagFields(message),
+          });
+          sendResponse({});
           break;
         }
         case "inventoryReport": {

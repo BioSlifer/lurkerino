@@ -369,7 +369,7 @@ button.danger-link:hover {
   margin-top: 12px;
 }
 
-#backupStatus { min-height: 1.2em; margin-top: 10px; }
+#backupStatus { min-height: 1.2em; margin-top: 10px; white-space: pre-line; }
 
 .avatar { position: relative; overflow: hidden; }
 .avatar img {
