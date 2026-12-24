@@ -270,17 +270,6 @@ segurança pré-import automático — continua só Exportar/Importar
 substituindo, com a prévia de quantos canais serão substituídos na
 confirmação.
 
-## v3.7.3 — mensagem do chat já escrita
-
-O campo "Mensagem no chat ao abrir a live" agora já vem preenchido com
-"Oi, {canal}! Passando pra deixar o lurk 💜" (no idioma do navegador) —
-é só alterar se quiser. O modo continua **desligado** por padrão e quem
-já tinha mensagem própria não perde nada; apagar o campo volta pra frase
-padrão. O texto explicativo abaixo do campo lista as variáveis aceitas:
-`{canal}` e `{nome}` (nome do canal como aparece na Twitch) e `{login}`
-(login, nome da URL em minúsculas) — `{nome}` é novo, apelido de
-`{canal}`.
-
 ## v3.7.2 — rede de testes + consertos P0
 
 Versão de fundação, saída da análise completa + debate com IAs amigas
@@ -312,3 +301,20 @@ rede de segurança:
   passa a registrar o estado do botão, tempos e o motivo de cada
   desfecho, pra caçar a causa do resgate que não confirma — sem
   mudar clique nenhum e sem tentativa cega.
+
+## v3.7.3 — mensagem já escrita + log sem escolher arquivo
+
+O campo "Mensagem no chat ao abrir a live" agora já vem preenchido com
+"Oi, {canal}! Passando pra deixar o lurk 💜" (no idioma do navegador) —
+é só alterar se quiser. O modo continua **desligado** por padrão e quem
+já tinha mensagem própria não perde nada; apagar o campo volta pra frase
+padrão. O texto explicativo abaixo do campo lista as variáveis aceitas:
+`{canal}` e `{nome}` (nome do canal como aparece na Twitch) e `{login}`
+(login, nome da URL em minúsculas) — `{nome}` é novo, apelido de
+`{canal}`.
+
+O log de diagnóstico também simplificou: acabou o passo de escolher
+um arquivo antes. O log fica guardado dentro da extensão (últimos
+1000 eventos, os velhos são descartados) e o botão **📄 Baixar log**
+no painel gera o `lurkerino-log.txt` na hora. Ligar/desligar o
+registro e o formato das linhas continuam os mesmos.

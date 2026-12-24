@@ -101,55 +101,11 @@ function withOpenLock(fn) {
 
 // ---------- analisador de recursos/desempenho (fase de testes) ----------
 // Cada evento vira uma linha de log com horário e memória do service
-// worker. O log fica guardado na extensão (últimos 1000 eventos) e, se
-// o usuário escolheu um arquivo no painel (ex.: no Desktop), cada linha
-// também é acrescentada nesse arquivo na hora.
+// worker. O log fica guardado dentro da extensão (últimos 1000 eventos,
+// os velhos são descartados) e o painel baixa o .txt quando o usuário
+// clica em "Baixar log" — sem escolher arquivo antes (v3.7.3).
 
 let logQueue = Promise.resolve();
-
-function logLine(entry) {
-  const parts = [entry.at, entry.type];
-  for (const [key, value] of Object.entries(entry)) {
-    if (key === "at" || key === "type") continue;
-    parts.push(key + "=" + value);
-  }
-  return parts.join(" | ");
-}
-
-function idbLogHandle() {
-  return new Promise((resolve) => {
-    try {
-      const request = indexedDB.open("lurkerino-log", 1);
-      request.onupgradeneeded = () =>
-        request.result.createObjectStore("handles");
-      request.onsuccess = () => {
-        const tx = request.result.transaction("handles", "readonly");
-        const get = tx.objectStore("handles").get("logFile");
-        get.onsuccess = () => resolve(get.result || null);
-        get.onerror = () => resolve(null);
-      };
-      request.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function appendLogFile(entry) {
-  const handle = await idbLogHandle();
-  if (!handle) return;
-  try {
-    const permission = await handle.queryPermission({ mode: "readwrite" });
-    if (permission !== "granted") return;
-    const file = await handle.getFile();
-    const writable = await handle.createWritable({ keepExistingData: true });
-    await writable.seek(file.size);
-    await writable.write(logLine(entry) + "\n");
-    await writable.close();
-  } catch {
-    // Sem permissão/arquivo sumiu: o log interno continua guardando.
-  }
-}
 
 let diagnosticCache = false;
 let checkCounter = 0;
@@ -165,7 +121,6 @@ function logEvent(type, details = {}) {
       const log = Array.isArray(stored.debugLog) ? stored.debugLog : [];
       log.push(entry);
       await chrome.storage.local.set({ debugLog: log.slice(-1000) });
-      await appendLogFile(entry);
     })
     .catch(() => {});
   return logQueue;

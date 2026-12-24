@@ -266,7 +266,6 @@ watchStorage(render);
 
 // ---------- analisador de recursos/desempenho (testes) ----------
 const logEls = {
-  choose: document.getElementById("chooseLogFile"),
   download: document.getElementById("downloadLog"),
   clear: document.getElementById("clearLog"),
   status: document.getElementById("logStatus"),
@@ -311,46 +310,13 @@ async function refreshLogStats() {
   return log;
 }
 
-function idbStoreHandle(handle) {
-  return new Promise((resolve) => {
-    const request = indexedDB.open("lurkerino-log", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("handles");
-    request.onsuccess = () => {
-      const tx = request.result.transaction("handles", "readwrite");
-      tx.objectStore("handles").put(handle, "logFile");
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-    };
-    request.onerror = () => resolve(false);
-  });
-}
-
-if (logEls.choose) {
-  logEls.choose.addEventListener("click", async () => {
-    try {
-      const handle = await window.showSaveFilePicker({
-        suggestedName: "lurkerino-log.txt",
-        types: [{ description: "Log", accept: { "text/plain": [".txt"] } }],
-      });
-      const permission = await handle.requestPermission({ mode: "readwrite" });
-      if (permission !== "granted") {
-        logEls.status.textContent = t("logNoPermission");
-        return;
-      }
-      await idbStoreHandle(handle);
-      const log = await refreshLogStats();
-      const writable = await handle.createWritable();
-      await writable.write(
-        "Lurkerino — log de eventos\n" + formatLog(log) + "\n"
-      );
-      await writable.close();
-      logEls.status.textContent = t("logChosen", { name: handle.name });
-    } catch {
-      logEls.status.textContent = t("logCancelled");
-    }
-  });
+if (logEls.download) {
   logEls.download.addEventListener("click", async () => {
     const log = await refreshLogStats();
+    if (!log.length) {
+      logEls.status.textContent = t("logEmpty");
+      return;
+    }
     const blob = new Blob([formatLog(log) + "\n"], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -358,9 +324,11 @@ if (logEls.choose) {
     a.download = "lurkerino-log.txt";
     a.click();
     URL.revokeObjectURL(url);
+    logEls.status.textContent = t("logDownloaded", { count: log.length });
   });
   logEls.clear.addEventListener("click", async () => {
     await send({ type: "clearDebugLog" });
+    logEls.status.textContent = "";
     await refreshLogStats();
   });
   refreshLogStats();
