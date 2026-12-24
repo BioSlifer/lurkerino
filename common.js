@@ -158,6 +158,10 @@ const SETTING_IDS = [
   "diagnosticEnabled",
   "deferOnFullscreen",
   "maxTabs",
+  "claimBonus",
+  "claimDrops",
+  "claimDropsInventory",
+  "rewardsPaused",
 ];
 
 function renderSettings(state) {
@@ -199,6 +203,12 @@ function bindSettings(onState) {
     const el = document.getElementById(id);
     if (!el) continue;
     el.addEventListener("change", () => {
+      // Ligar resgate automático pede confirmação com aviso de Termos.
+      if (["claimBonus", "claimDrops", "claimDropsInventory"].includes(id) &&
+          el.checked && !confirm(t("rewardsTermsConfirm"))) {
+        el.checked = false;
+        return;
+      }
       const value =
         el.type === "checkbox" ? el.checked
         : el.type === "number"
@@ -231,7 +241,7 @@ function watchStorage(onState) {
   let timer = null;
   let seq = 0;
   chrome.storage.onChanged.addListener((changes) => {
-    const relevant = ["channels", "settings", "pendingMove", "preloadQueue", "deferredQueue"];
+    const relevant = ["channels", "settings", "pendingMove", "preloadQueue", "deferredQueue", "rewardsHistory", "rewardsState"];
     if (!Object.keys(changes).some((key) => relevant.includes(key))) return;
     clearTimeout(timer);
     const mine = ++seq;
@@ -282,6 +292,7 @@ function setupBackup(els, onState) {
       mode: c.mode,
       enabled: c.enabled,
       favorite: c.favorite === true,
+      rewards: ["on", "off"].includes(c.rewards) ? c.rewards : "inherit",
       addedAt: c.addedAt,
       displayName: c.displayName,
       avatarUrl: isTwitchCdnUrl(c.avatarUrl) ? c.avatarUrl : null,
@@ -382,6 +393,10 @@ function setupBackup(els, onState) {
     });
     if (backup.settings && backup.settings.chatMessageMode === "send") {
       message += " " + t("backupChatSendWarning");
+    }
+    if (backup.settings && (backup.settings.claimBonus ||
+        backup.settings.claimDrops || backup.settings.claimDropsInventory)) {
+      message += " " + t("backupRewardsWarning");
     }
     if (location.pathname.endsWith("popup.html")) {
       armedBackup = backup;

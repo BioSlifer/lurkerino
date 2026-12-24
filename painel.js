@@ -147,7 +147,33 @@ function render(state, { dashboard = true } = {}) {
       );
     });
     pauseLabel.append(pause, document.createTextNode(t("watchChannel")));
+    const rewardsLabel = document.createElement("label");
+    rewardsLabel.className = "pause";
+    const rewardsSelect = document.createElement("select");
+    rewardsSelect.setAttribute("aria-label",
+      channelName(channel) + ": " + t("rewardsPerChannel"));
+    for (const [value, label] of [
+      ["inherit", t("rewardsInherit")],
+      ["on", t("rewardsOn")],
+      ["off", t("rewardsOff")],
+    ]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = "🎁 " + label;
+      rewardsSelect.append(option);
+    }
+    rewardsSelect.value =
+      ["on", "off"].includes(channel.rewards) ? channel.rewards : "inherit";
+    rewardsSelect.addEventListener("change", async () => {
+      render(await send({
+        type: "setChannelRewards",
+        login: channel.login,
+        rewards: rewardsSelect.value,
+      }));
+    });
+    rewardsLabel.append(rewardsSelect);
     footer.append(
+      rewardsLabel,
       makeButton(
         channel.favorite ? t("favoriteOn") : t("favoriteOff"),
         "secondary",
@@ -178,6 +204,7 @@ function render(state, { dashboard = true } = {}) {
       '[data-focus-key="' + CSS.escape(focusKey) + '"]');
     if (target) target.focus();
   }
+  renderRewards(state);
   if (dashboard && typeof refreshDashboard === "function") {
     refreshDashboard(state).catch(() => {});
   }
@@ -416,5 +443,115 @@ async function refreshDashboard(state) {
           return li;
         })
     );
+  }
+}
+
+// ---------- recompensas (baú + Drops) ----------
+function renderRewards(state) {
+  const warning = document.getElementById("rewardsWarning");
+  if (!warning) return;
+  warning.textContent = t("rewardsWarning");
+  const rewards = state.rewards || {};
+  const totals = rewards.totalsToday || { bonus: 0, drops: 0, failed: 0 };
+  const status = document.getElementById("rewardsStatus");
+  if (status) {
+    status.textContent = t("rewardsStatus", {
+      bonus: totals.bonus, drops: totals.drops, failed: totals.failed,
+    });
+  }
+  const last = document.getElementById("rewardsLast");
+  if (last) {
+    const parts = [];
+    parts.push(rewards.lastBonusDetectedAt
+      ? t("rewardsLastBonus", {
+          when: new Date(rewards.lastBonusDetectedAt).toLocaleString(),
+        })
+      : t("rewardsLastBonusNever"));
+    if (rewards.lastInventoryScanAt) {
+      parts.push(t("rewardsLastInventory", {
+        when: new Date(rewards.lastInventoryScanAt).toLocaleString(),
+      }));
+    }
+    last.textContent = parts.join(" · ");
+  }
+  const progressEl = document.getElementById("rewardsProgress");
+  if (progressEl) {
+    const progress = rewards.progress || [];
+    progressEl.replaceChildren();
+    if (progress.length) {
+      const title = document.createElement("p");
+      title.className = "hint";
+      title.textContent = t("rewardsProgress");
+      progressEl.append(title);
+      for (const item of progress.slice(0, 10)) {
+        const line = document.createElement("p");
+        line.className = "hint";
+        line.textContent = "🎁 " + (item.campaign || t("rewardDropGeneric")) +
+          " — " + item.percent + "%";
+        progressEl.append(line);
+      }
+    }
+  }
+  const list = document.getElementById("rewardsHistoryList");
+  if (list) {
+    const history = rewards.history || [];
+    if (!history.length) {
+      const li = document.createElement("li");
+      li.textContent = t("rewardsHistoryEmpty");
+      list.replaceChildren(li);
+    } else {
+      list.replaceChildren(...history.slice(0, 20).map((entry) => {
+        const li = document.createElement("li");
+        li.textContent =
+          new Date(entry.at).toLocaleString() + " — " +
+          (entry.kind === "bonus" ? t("rewardHistBonus") : t("rewardHistDrop")) +
+          (entry.login ? " · " + entry.login : "") +
+          (entry.campaign ? " · " + entry.campaign : "") +
+          " · " + (entry.ok ? t("rewardHistOk") : t("rewardHistFail"));
+        return li;
+      }));
+    }
+  }
+}
+
+{
+  const actionStatus = () =>
+    document.getElementById("rewardsActionStatus");
+  const testButton = document.getElementById("testRewardsSelectors");
+  if (testButton) {
+    testButton.addEventListener("click", async () => {
+      const result = await send({ type: "testRewardsSelectors" });
+      const el = actionStatus();
+      if (!el) return;
+      if (!result || result.error) {
+        el.textContent = t("rewardsTestNoTab");
+        return;
+      }
+      const yesNo = (v) => (v ? "✅" : "—");
+      el.textContent = t("rewardsTestResult", {
+        login: result.login || result.tabUrl || "?",
+        summary: yesNo(result.pointsSummaryFound),
+        bonus: yesNo(result.bonusPresent),
+        drops: result.dropButtons || 0,
+        progress: result.progressItems || 0,
+      });
+    });
+  }
+  const scanButton = document.getElementById("scanInventoryNow");
+  if (scanButton) {
+    scanButton.addEventListener("click", async () => {
+      const result = await send({ type: "scanInventoryNow" });
+      const el = actionStatus();
+      if (!el) return;
+      el.textContent = result && result.skipped
+        ? t("rewardsScanSkipped", { reason: result.skipped })
+        : t("rewardsScanStarted");
+    });
+  }
+  const clearButton = document.getElementById("clearRewardsHistory");
+  if (clearButton) {
+    clearButton.addEventListener("click", async () => {
+      render(await send({ type: "clearRewardsHistory" }));
+    });
   }
 }

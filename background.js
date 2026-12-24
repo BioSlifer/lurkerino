@@ -25,6 +25,11 @@ const DEFAULT_SETTINGS = {
   diagnosticEnabled: false, // log do analisador (opt-in; quem já ligou mantém)
   quietStart: "23:00",
   quietEnd: "07:00",
+  // Recompensas (v3.7.0): tudo opt-in, desligado por padrão.
+  claimBonus: false, // resgatar o baú de pontos do canal
+  claimDrops: false, // resgatar Drop na aba da live
+  claimDropsInventory: false, // varrer o inventário de Drops
+  rewardsPaused: false, // pausa geral das recompensas
 };
 
 
@@ -217,6 +222,7 @@ function newChannel(login, mode = "lurk") {
     assumedTabId: null, // aba de lurk que o usuário assumiu pra assistir
     wantsOpen: false, // ao vivo, mas esperando vaga/fila pra abrir
     suppressedUntil: 0, // fechou o lurk na mão: só reabre depois disso
+    rewards: "inherit", // recompensas neste canal: inherit | on | off
     displayName: null, // nome como aparece na Twitch, com maiúsculas
     avatarUrl: null,
     profileFetchedAt: 0,
@@ -257,6 +263,7 @@ async function getData() {
       if (seen.has(channel.login)) return false;
       seen.add(channel.login);
       if (!["notify", "main"].includes(channel.mode)) channel.mode = "lurk";
+      if (!["on", "off"].includes(channel.rewards)) channel.rewards = "inherit";
       if (channel.assumedTabId !== channel.tabId) channel.assumedTabId = null;
       channel.enabled = channel.enabled !== false;
       channel.favorite = channel.favorite === true;
@@ -264,9 +271,11 @@ async function getData() {
       return true;
     });
   }
+  const rewardsSummary = await loadRewardsSummary().catch(() => null);
   return {
     settings,
     channels,
+    rewardsSummary,
     pendingMove:
       stored.pendingMove && Number.isFinite(stored.pendingMove.tabId)
         ? stored.pendingMove : null,
@@ -331,6 +340,10 @@ async function saveSettings(settings) {
     }
   }
   clean.deferOnFullscreen = clean.deferOnFullscreen !== false;
+  clean.claimBonus = clean.claimBonus === true;
+  clean.claimDrops = clean.claimDrops === true;
+  clean.claimDropsInventory = clean.claimDropsInventory === true;
+  clean.rewardsPaused = clean.rewardsPaused === true;
   clean.enabled = clean.enabled !== false;
   clean.preloadWindow = clean.preloadWindow !== false;
   clean.notifications = clean.notifications !== false;
@@ -351,6 +364,7 @@ function publicState(data) {
     pendingMove: data.pendingMove,
     preloadQueue: data.preloadQueue,
     deferredQueue: data.deferredQueue || [],
+    rewards: data.rewardsSummary || null,
   };
 }
 
@@ -759,6 +773,7 @@ async function openInPreloadWindow(channel, settings, { chat = false, openChat =
   channel.tabId = tab.id;
   channel.openedByExt = true;
   channel.wantsOpen = false;
+  keepTabAwake(tab.id);
 
   // Rede de segurança: se o aviso de "tudo carregou" nunca chegar, move
   // a aba mesmo assim — 25s, ou 55s quando tem mensagem no chat pra
@@ -787,6 +802,7 @@ async function openDirectTab(channel, settings, { chat = false, openChat = false
   channel.tabId = tab.id;
   channel.openedByExt = true;
   channel.wantsOpen = false;
+  keepTabAwake(tab.id);
   return tab;
 }
 
@@ -1592,6 +1608,286 @@ async function ensureAlarm(settings) {
   scheduleFastChecks(intervalSec);
 }
 
+// ---------- recompensas: baú de pontos + Drops (v3.7.0) ----------
+// Opt-in, desligado por padrão. O content script detecta/clica; só o
+// service worker escreve histórico/estado (fila serial, idempotente).
+// Sem GraphQL privado, sem tokens/cookies, sem evasão de detecção.
+
+const REWARDS_SCAN_ALARM = "lurkerino-rewards-scan";
+const REWARDS_INVENTORY_ALARM = "lurkerino-rewards-inventory";
+let rewardsQueue = Promise.resolve();
+let inventoryScanRunning = false;
+const rewardNotifyAt = {}; // agrupamento de notificações por tipo
+
+function keepTabAwake(tabId) {
+  // Aba de lurk não deve ser descartada/hibernada pelo navegador,
+  // senão o chat (e o baú) param de existir.
+  try {
+    chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+  } catch {}
+}
+
+async function loadRewardsSummary() {
+  const stored = await chrome.storage.local.get([
+    "rewardsHistory", "rewardsState",
+  ]);
+  const history = Array.isArray(stored.rewardsHistory)
+    ? stored.rewardsHistory : [];
+  const state = stored.rewardsState || {};
+  return {
+    totalsToday: rewardHistoryTotals(history),
+    history: history.slice(-30).reverse(),
+    lastBonusDetectedAt: state.lastBonusDetectedAt || null,
+    lastInventoryScanAt: state.lastInventoryScanAt || null,
+    progress: Array.isArray(state.progress) ? state.progress : [],
+    pendingDrops: Array.isArray(state.pendingDrops)
+      ? state.pendingDrops : [],
+  };
+}
+
+function updateRewardsState(mutator) {
+  const run = async () => {
+    const stored = await chrome.storage.local.get("rewardsState");
+    const state = stored.rewardsState || {};
+    const result = await mutator(state);
+    await chrome.storage.local.set({ rewardsState: state });
+    return result;
+  };
+  rewardsQueue = rewardsQueue.then(run, run);
+  return rewardsQueue;
+}
+
+// Histórico idempotente: mesmo attemptId nunca entra duas vezes
+// (content pode reportar de novo se o SW dormir no meio).
+function recordReward(entry) {
+  const run = async () => {
+    const stored = await chrome.storage.local.get("rewardsHistory");
+    const history = Array.isArray(stored.rewardsHistory)
+      ? stored.rewardsHistory : [];
+    if (entry.attemptId &&
+        history.some((e) => e.attemptId === entry.attemptId)) return false;
+    history.push({
+      at: Date.now(),
+      kind: entry.kind,
+      login: entry.login || null,
+      campaign: entry.campaign ? String(entry.campaign).slice(0, 120) : null,
+      ok: entry.ok === true,
+      source: entry.source || "live",
+      attemptId: entry.attemptId || null,
+    });
+    await chrome.storage.local.set({
+      rewardsHistory: history.slice(-500),
+    });
+    return true;
+  };
+  rewardsQueue = rewardsQueue.then(run, run);
+  return rewardsQueue;
+}
+
+function notifyReward(kind, title, message) {
+  // Agrupado: no máximo 1 aviso de cada tipo a cada 10 min.
+  const now = Date.now();
+  if (now - (rewardNotifyAt[kind] || 0) < 10 * 60 * 1000) return;
+  rewardNotifyAt[kind] = now;
+  safeNotify("lurkerino-reward-" + kind, {
+    type: "basic",
+    iconUrl: "icons/icon128.png",
+    title,
+    message,
+  });
+}
+
+async function rewardsConfigForTab(tabId, login) {
+  const data = await getData();
+  const settings = data.settings;
+  const channel = data.channels.find((c) => c.login === login) || null;
+  const managed = !!(channel && channel.tabId === tabId &&
+    channel.openedByExt);
+  const assumed = !!(channel && isUserAssumedTab(channel, tabId));
+  return {
+    login,
+    managed,
+    assumed,
+    bonus: managed || assumed
+      ? rewardEnabledForChannel(settings, channel, "bonus", assumed)
+      : false,
+    drops: managed || assumed
+      ? rewardEnabledForChannel(settings, channel, "drops", assumed)
+      : false,
+    inventory: rewardEnabledForChannel(settings, null, "inventory"),
+    paused: settings.rewardsPaused === true,
+  };
+}
+
+async function ensureRewardsAlarms(settings) {
+  if (!settings) settings = (await getData()).settings;
+  const anyLive = !settings.rewardsPaused &&
+    (settings.claimBonus || settings.claimDrops);
+  const scan = await chrome.alarms.get(REWARDS_SCAN_ALARM);
+  if (anyLive && !scan) {
+    await chrome.alarms.create(REWARDS_SCAN_ALARM, { periodInMinutes: 1 });
+  } else if (!anyLive && scan) {
+    await chrome.alarms.clear(REWARDS_SCAN_ALARM);
+  }
+  const invOn = !settings.rewardsPaused && settings.claimDropsInventory;
+  const inv = await chrome.alarms.get(REWARDS_INVENTORY_ALARM);
+  if (invOn && !inv) {
+    await chrome.alarms.create(REWARDS_INVENTORY_ALARM, {
+      delayInMinutes: 2, periodInMinutes: 45,
+    });
+  } else if (!invOn && inv) {
+    await chrome.alarms.clear(REWARDS_INVENTORY_ALARM);
+  }
+}
+
+// Rede de segurança contra timer estrangulado em aba oculta: o SW
+// acorda as abas gerenciadas a cada minuto pra varrer baú/drop.
+async function rewardsScanTabs() {
+  const data = await getData();
+  if (data.settings.rewardsPaused) return;
+  for (const channel of data.channels) {
+    if (channel.tabId == null || !channel.openedByExt) continue;
+    const assumed = isUserAssumedTab(channel, channel.tabId);
+    const on = rewardEnabledForChannel(
+      data.settings, channel, "bonus", assumed) ||
+      rewardEnabledForChannel(data.settings, channel, "drops", assumed);
+    if (!on) continue;
+    chrome.tabs.sendMessage(channel.tabId, { type: "rewardsScan" })
+      .catch(() => {});
+  }
+}
+
+// Varredura do inventário: só com opção ligada e alguma aba Twitch
+// aberta. Não duplica inventário que o usuário já tenha aberto (usa
+// aquela aba, sem fechar); senão cria aba inativa e fecha só ela.
+async function runInventoryScan(reason = "alarm") {
+  if (inventoryScanRunning) return { skipped: "running" };
+  const data = await getData();
+  if (!rewardEnabledForChannel(data.settings, null, "inventory")) {
+    return { skipped: "off" };
+  }
+  const tabs = await chrome.tabs.query({
+    url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
+  }).catch(() => []);
+  if (!tabs.length) return { skipped: "no-twitch-tab" };
+  inventoryScanRunning = true;
+  let createdTabId = null;
+  try {
+    const isInventory = (tab) => {
+      try {
+        return new URL(tab.url).pathname.replace(/\/$/, "") ===
+          "/drops/inventory";
+      } catch { return false; }
+    };
+    let target = tabs.find(isInventory);
+    if (!target) {
+      const mainWindow = await getMainWindow();
+      target = await chrome.tabs.create({
+        url: "https://www.twitch.tv/drops/inventory?lurkerino_ext=inventory",
+        active: false,
+        ...(mainWindow ? { windowId: mainWindow.id } : {}),
+      });
+      createdTabId = target.id;
+      keepTabAwake(target.id);
+      await updateRewardsState((state) => {
+        state.inventoryTabId = createdTabId;
+      });
+    }
+    // Espera o content carregar e pede a varredura (ele reporta de
+    // volta com inventoryReport; o fechamento vem de lá ou do teto).
+    const deadline = Date.now() + 90000;
+    let sent = false;
+    while (!sent && Date.now() < deadline) {
+      try {
+        await chrome.tabs.sendMessage(target.id, {
+          type: "rewardsInventoryScan", reason,
+        });
+        sent = true;
+      } catch {
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+    if (!sent) {
+      notifyReward("inventory-fail", t("rewardDropFailTitle"),
+        t("rewardInventoryFailBody"));
+    }
+    if (createdTabId != null) {
+      setTimeout(async () => {
+        const stored = await chrome.storage.local.get("rewardsState");
+        const state = stored.rewardsState || {};
+        if (state.inventoryTabId === createdTabId) {
+          markAutoClosing(createdTabId);
+          chrome.tabs.remove(createdTabId).catch(() => {});
+          await updateRewardsState((s) => { s.inventoryTabId = null; });
+        }
+        inventoryScanRunning = false;
+      }, 95000);
+    } else {
+      inventoryScanRunning = false;
+    }
+    return { ok: sent, createdTab: createdTabId != null };
+  } catch (error) {
+    inventoryScanRunning = false;
+    if (createdTabId != null) {
+      markAutoClosing(createdTabId);
+      chrome.tabs.remove(createdTabId).catch(() => {});
+    }
+    return { error: String(error) };
+  }
+}
+
+async function handleInventoryReport(message, senderTabId) {
+  const pending = Array.isArray(message.pending)
+    ? message.pending.slice(0, 50) : [];
+  const progress = Array.isArray(message.progress)
+    ? message.progress.slice(0, 50) : [];
+  await updateRewardsState((state) => {
+    state.lastInventoryScanAt = Date.now();
+    state.pendingDrops = pending;
+    if (progress.length) state.progress = progress;
+  });
+  const now = Date.now();
+  for (const drop of pending) {
+    const expiry = dropExpiryState(drop.expiresAt, now);
+    if (expiry === "soon") {
+      notifyReward("expiring", t("rewardDropExpiringTitle"),
+        t("rewardDropExpiringBody", {
+          campaign: drop.campaign || t("rewardDropGeneric"),
+        }));
+    }
+  }
+  // Fecha só a aba que a extensão criou pra varrer.
+  const stored = await chrome.storage.local.get("rewardsState");
+  const state = stored.rewardsState || {};
+  if (state.inventoryTabId != null &&
+      state.inventoryTabId === senderTabId) {
+    markAutoClosing(senderTabId);
+    chrome.tabs.remove(senderTabId).catch(() => {});
+    await updateRewardsState((s) => { s.inventoryTabId = null; });
+    inventoryScanRunning = false;
+  }
+}
+
+async function testRewardsSelectors() {
+  const data = await getData();
+  const tabs = await chrome.tabs.query({
+    url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
+  }).catch(() => []);
+  const managedIds = new Set(
+    data.channels.filter((c) => c.tabId != null).map((c) => c.tabId));
+  const ordered = [...tabs].sort(
+    (a, b) => (managedIds.has(b.id) ? 1 : 0) - (managedIds.has(a.id) ? 1 : 0));
+  for (const tab of ordered.slice(0, 5)) {
+    try {
+      const result = await chrome.tabs.sendMessage(tab.id, {
+        type: "rewardsTestSelectors",
+      });
+      if (result) return { tabUrl: tab.url, ...result };
+    } catch {}
+  }
+  return { error: "no-twitch-tab" };
+}
+
 // ---------- ações da interface ----------
 
 
@@ -1626,6 +1922,7 @@ function sanitizeImportedChannel(raw) {
   const channel = newChannel(login, raw.mode);
   channel.enabled = raw.enabled !== false;
   channel.favorite = raw.favorite === true;
+  if (["on", "off"].includes(raw.rewards)) channel.rewards = raw.rewards;
   if (typeof raw.displayName === "string" && raw.displayName.trim()) {
     channel.displayName = raw.displayName.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 50);
   }
@@ -1697,6 +1994,10 @@ async function importBackup(backup) {
         ? rawSettings.quietStart : "23:00",
       quietEnd: /^([01]\d|2[0-3]):[0-5]\d$/.test(rawSettings.quietEnd || "")
         ? rawSettings.quietEnd : "07:00",
+      claimBonus: rawSettings.claimBonus === true,
+      claimDrops: rawSettings.claimDrops === true,
+      claimDropsInventory: rawSettings.claimDropsInventory === true,
+      rewardsPaused: rawSettings.rewardsPaused === true,
       maxTabs: clampMaxTabs(rawSettings.maxTabs),
       checkIntervalSec: clampInterval(rawSettings.checkIntervalSec),
     });
@@ -1712,6 +2013,7 @@ async function importBackup(backup) {
       deferredQueue: [], pendingMove, pendingChats: {},
     });
     await ensureAlarm(settings);
+    await ensureRewardsAlarms(settings);
     added = imported.length;
   }
   const state = await checkLive();
@@ -1944,19 +2246,31 @@ async function ensureContextMenu() {
 chrome.runtime.onInstalled.addListener(async () => {
   await ensureContextMenu();
   await ensureAlarm();
+  await ensureRewardsAlarms();
   ensureDeferredWatcher();
   await checkLive();
 });
 chrome.runtime.onStartup.addListener(async () => {
   await ensureContextMenu();
   await ensureAlarm();
+  await ensureRewardsAlarms();
   ensureDeferredWatcher();
   await checkLive();
+  // Inventário ao abrir o navegador (se ligado e houver aba Twitch).
+  setTimeout(() => runInventoryScan("startup"), 60000);
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name.startsWith("lurkerino-move-")) {
     await movePendingTab(Number(alarm.name.slice("lurkerino-move-".length)));
+    return;
+  }
+  if (alarm.name === REWARDS_SCAN_ALARM) {
+    await rewardsScanTabs();
+    return;
+  }
+  if (alarm.name === REWARDS_INVENTORY_ALARM) {
+    await runInventoryScan("alarm");
     return;
   }
   if (alarm.name !== ALARM_NAME) return;
@@ -2025,6 +2339,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const contentTypes = [
         "chatMessageResult", "qualityResult", "getPendingChat",
         "confirmTabMuted", "playerReady", "tabAssumedByUser",
+        "getRewardsConfig", "rewardResult", "rewardDetected",
+        "inventoryReport", "rewardSelectorHealth",
       ];
       if (contentTypes.includes(message.type) ? !fromTwitchTab
           : !fromExtensionPage) {
@@ -2157,8 +2473,98 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           });
           break;
         }
+        case "getRewardsConfig": {
+          const tabId = sender.tab && sender.tab.id;
+          const login = String(message.login || "").toLowerCase();
+          sendResponse(await rewardsConfigForTab(tabId, login));
+          break;
+        }
+        case "rewardDetected": {
+          if (message.kind === "bonus") {
+            await updateRewardsState((state) => {
+              state.lastBonusDetectedAt = Date.now();
+            });
+          }
+          logEvent("recompensa-detectada", {
+            tipo: message.kind, canal: message.login || "?",
+          });
+          sendResponse({});
+          break;
+        }
+        case "rewardResult": {
+          const kind = message.kind === "bonus" ? "bonus" : "drop";
+          const recorded = await recordReward({
+            kind,
+            login: message.login || null,
+            campaign: message.campaign || null,
+            ok: message.ok === true,
+            source: message.source || "live",
+            attemptId: message.attemptId || null,
+          });
+          logEvent("recompensa", {
+            tipo: kind, canal: message.login || "?",
+            ok: message.ok === true, fonte: message.source || "live",
+          });
+          if (recorded && kind === "drop") {
+            if (message.ok === true) {
+              notifyReward("claimed", t("rewardDropClaimedTitle"),
+                t("rewardDropClaimedBody", {
+                  campaign: message.campaign || t("rewardDropGeneric"),
+                }));
+            } else {
+              notifyReward("fail", t("rewardDropFailTitle"),
+                t("rewardDropFailBody", {
+                  campaign: message.campaign || t("rewardDropGeneric"),
+                }));
+            }
+          }
+          sendResponse({ recorded });
+          break;
+        }
+        case "inventoryReport": {
+          await handleInventoryReport(
+            message, sender.tab && sender.tab.id);
+          sendResponse({});
+          break;
+        }
+        case "rewardSelectorHealth": {
+          if (message.ok === false) {
+            notifyReward("selector", t("rewardSelectorTitle"),
+              t("rewardSelectorBody"));
+          }
+          sendResponse({});
+          break;
+        }
         case "getState":
           sendResponse(publicState(await getData()));
+          break;
+        case "setChannelRewards": {
+          await waitForCheck();
+          const data = await getData();
+          const channel = data.channels.find(
+            (c) => c.login === message.login);
+          if (channel) {
+            channel.rewards = ["on", "off"].includes(message.rewards)
+              ? message.rewards : "inherit";
+            await saveChannels(data.channels);
+            if (channel.tabId != null) {
+              chrome.tabs.sendMessage(channel.tabId, {
+                type: "rewardsConfigChanged",
+              }).catch(() => {});
+            }
+          }
+          sendResponse(publicState(await getData()));
+          break;
+        }
+        case "clearRewardsHistory":
+          await chrome.storage.local.set({ rewardsHistory: [] });
+          sendResponse(publicState(await getData()));
+          break;
+        case "testRewardsSelectors":
+          sendResponse(await testRewardsSelectors());
+          break;
+        case "scanInventoryNow":
+          sendResponse(await runInventoryScan("manual"));
           break;
         case "checkNow":
           sendResponse(await checkLive());
@@ -2201,7 +2607,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             ...message.settings,
           });
           await ensureAlarm(settings);
+          await ensureRewardsAlarms(settings);
           await setBadge(settings, data.channels);
+          // Abas gerenciadas relêem a config de recompensas na hora.
+          for (const channel of data.channels) {
+            if (channel.tabId != null) {
+              chrome.tabs.sendMessage(channel.tabId, {
+                type: "rewardsConfigChanged",
+              }).catch(() => {});
+            }
+          }
           sendResponse(await checkLive());
           break;
         }

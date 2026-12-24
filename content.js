@@ -744,6 +744,333 @@
       }, 500);
       prepTimer = timer;
     }
+    // ---------- recompensas: baú de pontos + Drops (v3.7.0) ----------
+    // Opt-in (config vem do background). Só clica com identificação
+    // semântica forte; uma tentativa por aparição, sucesso só quando
+    // o botão some/muda. Aba assumida só resgata se o canal tiver
+    // recompensas ligadas explicitamente (o background decide).
+    (() => {
+      const RESERVED = new Set([
+        "videos", "directory", "settings", "subscriptions", "wallet",
+        "drops", "search", "following", "login", "signup", "turbo",
+        "prime", "store", "bits", "dashboard", "popout", "embed",
+        "clips", "schedule", "about", "u", "p", "inventory",
+      ]);
+      const pathLogin = () => {
+        const first = (location.pathname.split("/")[1] || "").toLowerCase();
+        return /^[a-z0-9_]{4,25}$/.test(first) && !RESERVED.has(first)
+          ? first : null;
+      };
+      const isInventoryPage = () =>
+        location.pathname.replace(/\/$/, "") === "/drops/inventory";
+      const SPEND = /\b(spend|gastar|gaste|usar pontos|redeem points|canjear|comprar|buy)\b/i;
+      let config = null;
+      let observer = null;
+      let observedRoot = null;
+      let scanTimer = null;
+      let bonusBusy = false;
+      let dropBusy = false;
+      let lastBonusAttempt = 0;
+      let lastDropAttempt = 0;
+      const attempted = new WeakSet();
+      let selectorHealthSent = false;
+
+      const attemptId = (kind) =>
+        kind + "-" + Date.now() + "-" +
+        Math.random().toString(36).slice(2, 9);
+      const report = (message) => {
+        try { chrome.runtime.sendMessage(message); } catch {}
+      };
+
+      async function loadConfig() {
+        try {
+          config = await chrome.runtime.sendMessage({
+            type: "getRewardsConfig", login: pathLogin() || "",
+          });
+        } catch { config = null; }
+        return config;
+      }
+
+      const visible = (el) =>
+        !!el && !el.disabled && el.offsetParent !== null;
+
+      function findBonusButton() {
+        const summary = document.querySelector(
+          '[data-test-selector="community-points-summary"]');
+        if (!summary) return { summary: null, button: null };
+        const icon = summary.querySelector(".claimable-bonus__icon");
+        if (!icon) return { summary, button: null };
+        const button = icon.closest("button");
+        if (!button || !visible(button)) return { summary, button: null };
+        const label = (button.getAttribute("aria-label") || "") + " " +
+          (button.textContent || "");
+        // Mesma regra da função pura isClaimableBonusButton (lib.js).
+        if (SPEND.test(label)) return { summary, button: null };
+        return { summary, button };
+      }
+
+      async function claimBonus() {
+        if (bonusBusy || !config || !config.bonus) return;
+        if (Date.now() - lastBonusAttempt < 60000) return;
+        const { summary, button } = findBonusButton();
+        if (!summary) {
+          // Chat montado mas resumo de pontos sumiu: seletor quebrado?
+          if (!selectorHealthSent &&
+              document.querySelector('[data-a-target="chat-scroller"]')) {
+            selectorHealthSent = true;
+            report({ type: "rewardSelectorHealth", ok: false });
+          }
+          return;
+        }
+        if (!button || attempted.has(button)) return;
+        attempted.add(button);
+        bonusBusy = true;
+        report({ type: "rewardDetected", kind: "bonus",
+                 login: pathLogin() });
+        try {
+          // Espera curta e reconfere: baú que some sozinho não clica.
+          await new Promise((r) => setTimeout(r, 1500));
+          const again = findBonusButton();
+          if (!again.button || again.button !== button) return;
+          lastBonusAttempt = Date.now();
+          const id = attemptId("bonus");
+          button.click();
+          await new Promise((r) => setTimeout(r, 2500));
+          const after = findBonusButton();
+          const ok = !after.button || after.button !== button;
+          report({
+            type: "rewardResult", kind: "bonus", ok,
+            login: pathLogin(), source: "live", attemptId: id,
+          });
+        } finally { bonusBusy = false; }
+      }
+
+      function dropClaimCandidates(root) {
+        const scope = root || document;
+        const buttons = scope.querySelectorAll(
+          'button, [role="button"]');
+        const found = [];
+        for (const button of buttons) {
+          if (!visible(button) || attempted.has(button)) continue;
+          const label = ((button.getAttribute("aria-label") || "") +
+            " " + (button.textContent || "")).trim();
+          if (SPEND.test(label)) continue;
+          const claimWords =
+            /^(claim|resgatar|reclamar|coletar|collect)\b/i.test(label) ||
+            /\b(claim now|resgatar agora|reclamar ahora)\b/i.test(label);
+          if (!claimWords) continue;
+          // Contexto de Drop: data-a-target, ancestral ou texto vizinho.
+          let context = button.getAttribute("data-a-target") || "";
+          let el = button;
+          for (let i = 0; i < 5 && el; i++) {
+            context += " " + (el.getAttribute &&
+              (el.getAttribute("data-a-target") || ""));
+            el = el.parentElement;
+          }
+          const card = button.closest(
+            '[class*="drop" i], [data-a-target*="drop" i], li, article');
+          const cardText = card ? (card.textContent || "") : "";
+          if (!/drop/i.test(context + " " + cardText.slice(0, 400))) {
+            continue;
+          }
+          found.push({ button, card });
+        }
+        return found;
+      }
+
+      const campaignNameOf = (card) => {
+        if (!card) return null;
+        const heading = card.querySelector("h1,h2,h3,h4,strong");
+        const text = heading
+          ? heading.textContent : (card.textContent || "");
+        const clean = String(text || "").replace(/\s+/g, " ").trim();
+        return clean ? clean.slice(0, 120) : null;
+      };
+
+      async function claimOneDrop(candidate, source) {
+        const { button, card } = candidate;
+        attempted.add(button);
+        const campaign = campaignNameOf(card);
+        report({ type: "rewardDetected", kind: "drop",
+                 login: pathLogin() });
+        await new Promise((r) => setTimeout(r, 1200));
+        if (!document.contains(button) || !visible(button)) return true;
+        const id = attemptId("drop");
+        button.click();
+        await new Promise((r) => setTimeout(r, 2500));
+        const ok = !document.contains(button) || !visible(button) ||
+          button.disabled;
+        report({
+          type: "rewardResult", kind: "drop", ok,
+          login: pathLogin(), campaign, source, attemptId: id,
+        });
+        return ok;
+      }
+
+      async function claimDropsLive() {
+        if (dropBusy || !config || !config.drops) return;
+        if (Date.now() - lastDropAttempt < 60000) return;
+        const candidates = dropClaimCandidates(document);
+        if (!candidates.length) return;
+        dropBusy = true;
+        try {
+          lastDropAttempt = Date.now();
+          await claimOneDrop(candidates[0], "live");
+        } finally { dropBusy = false; }
+      }
+
+      function readProgress() {
+        const progress = [];
+        const bars = document.querySelectorAll('[role="progressbar"]');
+        for (const bar of bars) {
+          const now = Number(bar.getAttribute("aria-valuenow"));
+          const max = Number(bar.getAttribute("aria-valuemax")) || 100;
+          let percent = Number.isFinite(now) && max > 0
+            ? Math.round((now / max) * 100) : null;
+          const card = bar.closest("li, article, div");
+          if (percent == null && card) {
+            const match = (card.textContent || "").match(/(\d{1,3})\s*%/);
+            if (match) percent = Math.min(100, Number(match[1]));
+          }
+          if (percent == null) continue;
+          progress.push({
+            campaign: campaignNameOf(card),
+            percent,
+            at: Date.now(),
+          });
+          if (progress.length >= 20) break;
+        }
+        return progress;
+      }
+
+      function parseExpiryFromText(text) {
+        const value = String(text || "").toLowerCase();
+        const match = value.match(
+          /(\d+)\s*(dia|dias|day|days|días|hora|horas|hour|hours|minuto|minutos|minute|minutes)/);
+        if (!match) return null;
+        const n = Number(match[1]);
+        const unit = match[2];
+        const ms = /^(dia|dias|day|days|días)$/.test(unit)
+          ? n * 86400000
+          : /^(hora|horas|hour|hours)$/.test(unit)
+            ? n * 3600000 : n * 60000;
+        return Date.now() + ms;
+      }
+
+      async function scanInventory() {
+        // Espera a página montar (SPA), com teto.
+        const started = Date.now();
+        while (Date.now() - started < 20000 &&
+               !document.querySelector("main, [role='main']")) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+        const pending = [];
+        const candidates = dropClaimCandidates(document);
+        for (const candidate of candidates.slice(0, 20)) {
+          pending.push({
+            campaign: campaignNameOf(candidate.card),
+            expiresAt: parseExpiryFromText(
+              candidate.card ? candidate.card.textContent : ""),
+          });
+        }
+        const progress = readProgress();
+        if (config && config.inventory && !config.paused) {
+          for (const candidate of candidates.slice(0, 20)) {
+            await claimOneDrop(candidate, "inventory");
+            await new Promise((r) => setTimeout(r, 800));
+          }
+        }
+        // Pendentes = o que sobrou depois de tentar resgatar.
+        const remaining = dropClaimCandidates(document)
+          .slice(0, 20)
+          .map((candidate) => ({
+            campaign: campaignNameOf(candidate.card),
+            expiresAt: parseExpiryFromText(
+              candidate.card ? candidate.card.textContent : ""),
+          }));
+        report({
+          type: "inventoryReport",
+          pending: remaining.length ? remaining : pending.filter(
+            (drop) => !(config && config.inventory)),
+          progress,
+        });
+      }
+
+      function scan() {
+        if (!config || config.paused) return;
+        if (isInventoryPage()) return; // inventário só sob comando
+        claimBonus().catch(() => {});
+        claimDropsLive().catch(() => {});
+      }
+
+      function ensureObserver() {
+        const root =
+          document.querySelector(
+            '[data-test-selector="community-points-summary"]') ||
+          document.querySelector('[data-a-target="chat-scroller"]') ||
+          document.querySelector(".chat-shell");
+        if (!root || root === observedRoot) return;
+        if (observer) observer.disconnect();
+        observedRoot = root;
+        let debounce = null;
+        observer = new MutationObserver(() => {
+          clearTimeout(debounce);
+          debounce = setTimeout(scan, 600);
+        });
+        // Observa a região do chat/resumo, nunca o body inteiro.
+        observer.observe(root.parentElement || root, {
+          childList: true, subtree: true,
+        });
+      }
+
+      async function refresh() {
+        await loadConfig();
+        if (config && (config.bonus || config.drops)) {
+          ensureObserver();
+          scan();
+        }
+      }
+
+      chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+        if (message.type === "rewardsScan") { refresh(); return; }
+        if (message.type === "rewardsConfigChanged") { refresh(); return; }
+        if (message.type === "rewardsInventoryScan") {
+          (async () => {
+            await loadConfig();
+            if (isInventoryPage()) await scanInventory();
+          })().catch(() => {});
+          return;
+        }
+        if (message.type === "rewardsTestSelectors") {
+          const { summary, button } = findBonusButton();
+          sendResponse({
+            login: pathLogin(),
+            inventoryPage: isInventoryPage(),
+            pointsSummaryFound: !!summary,
+            bonusPresent: !!button,
+            dropButtons: dropClaimCandidates(document).length,
+            progressItems: readProgress().length,
+            config,
+          });
+        }
+      });
+
+      // SPA: troca de canal sem reload relê a config.
+      let lastPath = location.pathname;
+      setInterval(() => {
+        if (location.pathname !== lastPath) {
+          lastPath = location.pathname;
+          selectorHealthSent = false;
+          refresh();
+        } else if (config && (config.bonus || config.drops)) {
+          ensureObserver();
+          scan(); // polling de segurança (estrangulado em aba oculta)
+        }
+      }, 15000);
+      refresh();
+    })();
+
   } catch {
     // Se algo der errado, a página carrega normal, sem ajustes.
   }

@@ -17,6 +17,17 @@ function render(state) {
     document.activeElement.dataset.focusKey;
   els.summary.textContent = summaryText(state);
   renderSettings(state);
+  const rewardsEl = document.getElementById("rewardsSummary");
+  if (rewardsEl) {
+    const totals = (state.rewards && state.rewards.totalsToday) ||
+      { bonus: 0, drops: 0 };
+    const anyOn = state.settings.claimBonus || state.settings.claimDrops ||
+      state.settings.claimDropsInventory;
+    rewardsEl.textContent = anyOn
+      ? t("rewardsPopupSummary", { bonus: totals.bonus, drops: totals.drops })
+      : "";
+    rewardsEl.hidden = !anyOn;
+  }
   els.empty.hidden = state.channels.length > 0;
   els.list.replaceChildren();
 

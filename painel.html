@@ -145,6 +145,38 @@
       </label>
     </section>
 
+    <section class="card" id="rewardsCard">
+      <h2>🎁 Recompensas</h2>
+      <p class="hint" id="rewardsWarning"></p>
+      <label class="row">
+        <input type="checkbox" id="claimBonus" />
+        <span>Resgatar o baú de pontos do canal automaticamente</span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="claimDrops" />
+        <span>Resgatar Drops na aba da live automaticamente</span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="claimDropsInventory" />
+        <span>Varrer o inventário de Drops e resgatar pendentes</span>
+      </label>
+      <label class="row switch-row">
+        <span>Pausar todas as recompensas</span>
+        <input type="checkbox" id="rewardsPaused" />
+      </label>
+      <p class="hint" id="rewardsStatus"></p>
+      <p class="hint" id="rewardsLast"></p>
+      <div id="rewardsProgress"></div>
+      <div class="backup-actions">
+        <button id="testRewardsSelectors" type="button" class="secondary">🔍 Testar seletores (sem clicar)</button>
+        <button id="scanInventoryNow" type="button" class="secondary">🎁 Varrer inventário agora</button>
+        <button id="clearRewardsHistory" type="button" class="secondary">Limpar histórico</button>
+      </div>
+      <p class="hint" id="rewardsActionStatus" role="status"></p>
+      <h3>Histórico de resgates</h3>
+      <ul id="rewardsHistoryList" class="hint"></ul>
+    </section>
+
     <section class="card">
       <h2>Backup</h2>
       <p class="hint">

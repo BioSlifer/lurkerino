@@ -101,6 +101,18 @@ não coleta dados de uso.
 - No Vivaldi, o popup nem sempre fecha ao clicar fora (bug conhecido do
   navegador); ele recolhe visualmente.
 
+## Recompensas: baú de pontos + Drops 🎁 (v3.7.0)
+
+Resgates automáticos **opt-in, desligados por padrão**, na seção
+**Recompensas** do painel: baú de pontos do canal, Drops na aba da live
+e varredura do inventário de Drops (só com aba da Twitch aberta), com
+pausa geral, exceção por canal e histórico local. Aba assumida pra
+assistir só resgata se o canal estiver com recompensas ligadas.
+
+⚠️ Automatizar cliques de resgate pode ir contra os Termos da Twitch —
+a conta é tua, liga só se tu aceita o risco. Sem API privada, sem
+tokens, sem truque pra esconder a automação.
+
 ## Licença
 
 [MIT](LICENSE)
