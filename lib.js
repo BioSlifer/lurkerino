@@ -179,7 +179,7 @@ function rewardEnabledForChannel(settings, channel, kind, assumed = false) {
   if (!channel) return false;
   const override = channel.rewards;
   if (override === "off") return false;
-  if (assumed) return override === "on" && globalOn;
+  if (assumed) return override === "on"; // ligação explícita no canal
   if (override === "on") return true;
   return globalOn;
 }
