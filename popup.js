@@ -27,6 +27,11 @@ function render(state) {
       ? t("rewardsPopupSummary", { bonus: totals.bonus, drops: totals.drops })
       : "";
     rewardsEl.hidden = !anyOn;
+    const scopeEl = document.getElementById("rewardsScopeHint");
+    if (scopeEl) {
+      scopeEl.textContent = anyOn ? t("rewardsScopeHint") : "";
+      scopeEl.hidden = !anyOn;
+    }
   }
   els.empty.hidden = state.channels.length > 0;
   els.list.replaceChildren();

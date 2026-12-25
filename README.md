@@ -318,3 +318,32 @@ um arquivo antes. O log fica guardado dentro da extensão (últimos
 1000 eventos, os velhos são descartados) e o botão **📄 Baixar log**
 no painel gera o `lurkerino-log.txt` na hora. Ligar/desligar o
 registro e o formato das linhas continuam os mesmos.
+
+## v3.7.4 — recompensas em toda aba + Drop expirado ignorado
+
+Dois pedidos do Bio depois do teste real de 25/12:
+
+- **Baú/Drops em qualquer aba da Twitch**: com os interruptores de
+  recompensas ligados, o resgate vale em **toda aba da Twitch
+  aberta** — aba manual que tu abriu, aba que tu assumiu pra
+  assistir e canal fora da lista também. Quem manda é o global +
+  pausa geral + exceção por canal ("desligadas neste canal"
+  bloqueia, "ligadas neste canal" força mesmo com o global
+  desligado; fora da lista segue o global). Na aba assumida, **só a
+  recompensa** é mexida: mute, qualidade, fechar e mensagem
+  continuam intocados. Nunca gasta teus pontos. (Isso substitui a
+  regra da v3.7.0 de que a aba assumida só resgatava com exceção
+  explícita.)
+- **Drop expirado não tenta de novo**: se o cartão do inventário já
+  disser que a recompensa expirou/está indisponível, nem clica. Se
+  o clique abrir o modal "Esta recompensa expirou… não está mais
+  disponível", fecha o modal e marca aquela campanha/recompensa
+  como **ignorada pra sempre** (guardado na extensão): não tenta
+  de novo, não conta pendente, não conta falha e não notifica.
+  Modal pedindo **vincular/conectar conta** nunca é clicado
+  ("Conectar/Connect/Conectar cuenta" jamais) e entra em espera
+  longa antes de qualquer nova tentativa. Modal de confirmação de
+  resgate de verdade é confirmado uma vez e conferido.
+- O painel mostra quantos Drops expirados/indisponíveis estão
+  ignorados, e o log de diagnóstico registra o texto sanitizado do
+  modal e o canal (login da URL) de cada detecção/resgate.

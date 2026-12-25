@@ -447,6 +447,9 @@ function renderRewards(state) {
           when: new Date(rewards.lastBonusDetectedAt).toLocaleString(),
         })
       : t("rewardsLastBonusNever"));
+    if (rewards.ignoredDrops > 0) {
+      parts.push(t("rewardsIgnored", { count: rewards.ignoredDrops }));
+    }
     if (rewards.lastInventoryScanAt) {
       parts.push(t("rewardsLastInventory", {
         when: new Date(rewards.lastInventoryScanAt).toLocaleString(),

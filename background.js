@@ -137,6 +137,10 @@ const DIAG_KEYS = [
   "msAteMain", "candidatos", "indice", "tentados", "confirmados",
   "falhas", "pendentes", "duracaoMs", "abaCriada", "campanhaHash",
   "seletor", "alvo", "temFilho", "mesmoNo",
+  // v3.7.4: modal expirado/conectar — texto sanitizado pelo
+  // content (sanitizeDiagText) e resanitizado aqui.
+  "modalTexto", "modalTipo", "chaveIgnorada", "ignorados",
+  "modalFechado", "confirmouModal",
 ];
 function diagFields(message) {
   const diag = message && message.diag;
@@ -151,7 +155,8 @@ function diagFields(message) {
       out[key] = value;
     } else if (typeof value === "string") {
       const clean = value.replace(/[|=\r\n]+/g, " ")
-        .replace(/\s+/g, " ").trim().slice(0, 60);
+        .replace(/\s+/g, " ").trim()
+        .slice(0, key === "modalTexto" ? 140 : 60);
       if (clean) out[key] = clean;
     }
   }
@@ -897,7 +902,7 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
       if (!storedPending.pendingMove ||
           storedPending.pendingMove.tabId !== existing.id) {
         channel.assumedTabId = existing.id;
-        // REW-04: avisa já, pra recompensa reler a config de assumida.
+        // Avisa já, pra recompensa reler a config da aba assumida.
         chrome.tabs.sendMessage(existing.id, { type: "tabAssumed" })
           .catch(() => {});
       }
@@ -1680,6 +1685,10 @@ async function ensureAlarm(settings) {
 // Opt-in, desligado por padrão. O content script detecta/clica; só o
 // service worker escreve histórico/estado (fila serial, idempotente).
 // Sem GraphQL privado, sem tokens/cookies, sem evasão de detecção.
+// v3.7.4: vale em qualquer aba da Twitch (manual/assumida/fora da
+// lista) conforme global + exceção por canal; Drop expirado ou
+// pedindo vincular conta vira ignorado persistente (nunca mais
+// tenta, não é pendente/falha e não notifica).
 
 const REWARDS_SCAN_ALARM = "lurkerino-rewards-scan";
 const REWARDS_INVENTORY_ALARM = "lurkerino-rewards-inventory";
@@ -1702,14 +1711,17 @@ async function loadRewardsSummary() {
   const history = Array.isArray(stored.rewardsHistory)
     ? stored.rewardsHistory : [];
   const state = stored.rewardsState || {};
+  const ignored = activeIgnoredDropKeys(state);
   return {
     totalsToday: rewardHistoryTotals(history),
     history: history.slice(-30).reverse(),
     lastBonusDetectedAt: state.lastBonusDetectedAt || null,
     lastInventoryScanAt: state.lastInventoryScanAt || null,
     progress: Array.isArray(state.progress) ? state.progress : [],
-    pendingDrops: Array.isArray(state.pendingDrops)
-      ? state.pendingDrops : [],
+    pendingDrops: (Array.isArray(state.pendingDrops)
+      ? state.pendingDrops : [])
+      .filter((drop) => !drop || !ignored.has(drop.ignoreKey)),
+    ignoredDrops: ignored.size,
   };
 }
 
@@ -1723,6 +1735,57 @@ function updateRewardsState(mutator) {
   };
   rewardsQueue = rewardsQueue.then(run, run);
   return rewardsQueue;
+}
+
+// Ignorados persistentes (v3.7.4): Drop expirado/indisponível é
+// permanente; vincular conta tem backoff de 7 dias (se ele vincular,
+// volta a tentar); modal desconhecido, 24h. Fica em
+// rewardsState.ignoredDrops = { chave: { motivo, at, until } }.
+const IGNORED_DROP_BACKOFF_MS = {
+  expirado: null, // permanente
+  conectar: 7 * 24 * 60 * 60 * 1000,
+  "modal-desconhecido": 24 * 60 * 60 * 1000,
+};
+function activeIgnoredDropKeys(state, now = Date.now()) {
+  const ignored = (state && state.ignoredDrops) || {};
+  const keys = new Set();
+  for (const [key, entry] of Object.entries(ignored)) {
+    if (ignoredDropActive(entry, now)) keys.add(key);
+  }
+  return keys;
+}
+async function rememberIgnoredDrop(key, motivo, campaign = null) {
+  if (!key || !/^[a-z0-9-]{3,80}$/i.test(key)) return false;
+  if (!(motivo in IGNORED_DROP_BACKOFF_MS)) return false;
+  await updateRewardsState((state) => {
+    if (!state.ignoredDrops || typeof state.ignoredDrops !== "object") {
+      state.ignoredDrops = {};
+    }
+    const backoff = IGNORED_DROP_BACKOFF_MS[motivo];
+    state.ignoredDrops[key] = {
+      motivo, at: Date.now(),
+      until: backoff == null ? null : Date.now() + backoff,
+    };
+    // Poda: backoff vencido sai; teto de 300 (mais antigos fora,
+    // permanentes por último).
+    const now = Date.now();
+    for (const [k, entry] of Object.entries(state.ignoredDrops)) {
+      if (!ignoredDropActive(entry, now)) delete state.ignoredDrops[k];
+    }
+    const entries = Object.entries(state.ignoredDrops)
+      .sort((a, b) => (a[1].until == null) - (b[1].until == null) ||
+        (a[1].at || 0) - (b[1].at || 0));
+    while (entries.length > 300) {
+      delete state.ignoredDrops[entries.shift()[0]];
+    }
+    // Sai dos pendentes na hora (não espera a próxima varredura).
+    if (Array.isArray(state.pendingDrops)) {
+      state.pendingDrops = state.pendingDrops.filter((drop) =>
+        drop && drop.ignoreKey !== key &&
+        (!campaign || drop.campaign !== campaign));
+    }
+  });
+  return true;
 }
 
 // Histórico idempotente: mesmo attemptId nunca entra duas vezes
@@ -1766,32 +1829,60 @@ function notifyReward(kind, title, message) {
   });
 }
 
+// Login do canal a partir da URL da aba (null fora de página de
+// canal: inventário, diretório etc.).
+function loginFromTabUrl(url) {
+  try {
+    const first = new URL(url).pathname.split("/")[1] || "";
+    const { valid } = parseLogins(first);
+    return valid[0] || null;
+  } catch { return null; }
+}
+
 async function rewardsConfigForTab(tabId, login) {
   const data = await getData();
   const settings = data.settings;
+  // Canal fora da lista = channel null = segue o global. Aba
+  // manual/assumida/gerenciada não muda a recompensa (v3.7.4);
+  // exceção "off" bloqueia, "on" força, pausa geral manda.
   const channel = data.channels.find((c) => c.login === login) || null;
   const managed = !!(channel && channel.tabId === tabId &&
     channel.openedByExt);
   const assumed = !!(channel && isUserAssumedTab(channel, tabId));
+  const stored = await chrome.storage.local.get("rewardsState");
   return {
     login,
     managed,
     assumed,
-    bonus: managed || assumed
-      ? rewardEnabledForChannel(settings, channel, "bonus", assumed)
-      : false,
-    drops: managed || assumed
-      ? rewardEnabledForChannel(settings, channel, "drops", assumed)
-      : false,
+    bonus: rewardEnabledForChannel(settings, channel, "bonus", assumed),
+    drops: rewardEnabledForChannel(settings, channel, "drops", assumed),
     inventory: rewardEnabledForChannel(settings, null, "inventory"),
     paused: settings.rewardsPaused === true,
+    ignoredDrops: [...activeIgnoredDropKeys(stored.rewardsState || {})],
   };
 }
 
+// Avisa TODAS as abas da Twitch pra reler a config de recompensas
+// (manual/assumida/fora da lista incluídas — v3.7.4).
+async function broadcastRewardsConfigChanged() {
+  const tabs = await chrome.tabs.query({
+    url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
+  }).catch(() => []);
+  for (const tab of tabs.slice(0, 50)) {
+    chrome.tabs.sendMessage(tab.id, {
+      type: "rewardsConfigChanged",
+    }).catch(() => {});
+  }
+}
+
 async function ensureRewardsAlarms(settings) {
-  if (!settings) settings = (await getData()).settings;
+  const data = await getData();
+  if (!settings) settings = data.settings;
+  // Exceção "on" num canal força mesmo com os globais desligados,
+  // então o alarme de 1 min também precisa existir nesse caso.
   const anyLive = !settings.rewardsPaused &&
-    (settings.claimBonus || settings.claimDrops);
+    (settings.claimBonus || settings.claimDrops ||
+     data.channels.some((c) => c.rewards === "on"));
   const scan = await chrome.alarms.get(REWARDS_SCAN_ALARM);
   if (anyLive && !scan) {
     await chrome.alarms.create(REWARDS_SCAN_ALARM, { periodInMinutes: 1 });
@@ -1810,20 +1901,30 @@ async function ensureRewardsAlarms(settings) {
 }
 
 // Rede de segurança contra timer estrangulado em aba oculta: o SW
-// acorda as abas gerenciadas a cada minuto pra varrer baú/drop.
+// acorda TODAS as abas da Twitch a cada minuto pra varrer baú/drop
+// (manual, assumida e fora da lista incluídas — v3.7.4). Só manda
+// pra aba cujo canal está com recompensa ligada (global/exceção).
 async function rewardsScanTabs() {
   const data = await getData();
   if (data.settings.rewardsPaused) return;
-  for (const channel of data.channels) {
-    if (channel.tabId == null || !channel.openedByExt) continue;
-    const assumed = isUserAssumedTab(channel, channel.tabId);
-    const on = rewardEnabledForChannel(
-      data.settings, channel, "bonus", assumed) ||
-      rewardEnabledForChannel(data.settings, channel, "drops", assumed);
+  if (!data.settings.claimBonus && !data.settings.claimDrops &&
+      !data.channels.some((c) => c.rewards === "on")) return;
+  const tabs = await chrome.tabs.query({
+    url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
+  }).catch(() => []);
+  let sent = 0;
+  for (const tab of tabs.slice(0, 50)) {
+    const login = loginFromTabUrl(tab.url || "");
+    if (!login) continue; // inventário/diretório não varrem baú
+    const channel = data.channels.find((c) => c.login === login) || null;
+    const on = rewardEnabledForChannel(data.settings, channel, "bonus") ||
+      rewardEnabledForChannel(data.settings, channel, "drops");
     if (!on) continue;
-    chrome.tabs.sendMessage(channel.tabId, { type: "rewardsScan" })
+    sent += 1;
+    chrome.tabs.sendMessage(tab.id, { type: "rewardsScan" })
       .catch(() => {});
   }
+  if (sent) logEvent("recompensas-scan", { abas: sent });
 }
 
 // Varredura do inventário: só com opção ligada e alguma aba Twitch
@@ -1919,8 +2020,21 @@ async function runInventoryScan(reason = "alarm") {
 
 async function handleInventoryReport(message, senderTabId) {
   logEvent("inventario-relatorio", { ...diagFields(message) });
-  const pending = Array.isArray(message.pending)
-    ? message.pending.slice(0, 50) : [];
+  const storedState = await chrome.storage.local.get("rewardsState");
+  const ignored = activeIgnoredDropKeys(storedState.rewardsState || {});
+  // Pendente coerente: ignorado persistente (expirado/conectar)
+  // nunca volta pra lista nem gera aviso de prazo.
+  const pending = (Array.isArray(message.pending)
+    ? message.pending.slice(0, 50) : [])
+    .filter((drop) => drop && typeof drop === "object" &&
+      !ignored.has(drop.ignoreKey))
+    .map((drop) => ({
+      campaign: drop.campaign
+        ? String(drop.campaign).slice(0, 120) : null,
+      ignoreKey: /^[a-z0-9-]{3,80}$/i.test(drop.ignoreKey || "")
+        ? drop.ignoreKey : null,
+      expiresAt: Number.isFinite(drop.expiresAt) ? drop.expiresAt : null,
+    }));
   const progress = Array.isArray(message.progress)
     ? message.progress.slice(0, 50) : [];
   await updateRewardsState((state) => {
@@ -2098,14 +2212,9 @@ async function importBackup(backup) {
     });
     await ensureAlarm(settings);
     await ensureRewardsAlarms(settings);
-    // Abas abertas releem a config já (nada de clicar com config velha).
-    for (const channel of imported) {
-      if (channel.tabId != null) {
-        chrome.tabs.sendMessage(channel.tabId, {
-          type: "rewardsConfigChanged",
-        }).catch(() => {});
-      }
-    }
+    // Abas abertas releem a config já (nada de clicar com config
+    // velha) — todas as da Twitch, não só as gerenciadas.
+    await broadcastRewardsConfigChanged();
     added = imported.length;
   }
   const state = await checkLive();
@@ -2590,6 +2699,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case "rewardResult": {
           const kind = message.kind === "bonus" ? "bonus" : "drop";
+          // Coerência (v3.7.4): expirado/conectar não é falha —
+          // mesmo se vier como resultado, vira só ignorado + log.
+          if (kind === "drop" &&
+              ["expirado", "conectar"].includes(message.reason)) {
+            await rememberIgnoredDrop(
+              message.diag && message.diag.chaveIgnorada,
+              message.reason, message.campaign || null);
+            logEvent("recompensa-sem-clique", {
+              tipo: kind, canal: message.login || "?",
+              fonte: message.source || "live",
+              ...diagFields(message),
+            });
+            sendResponse({ recorded: false, ignored: true });
+            break;
+          }
+          if (kind === "drop" &&
+              message.reason === "modal-desconhecido") {
+            await rememberIgnoredDrop(
+              message.diag && message.diag.chaveIgnorada,
+              "modal-desconhecido", message.campaign || null);
+          }
           const recorded = await recordReward({
             kind,
             login: message.login || null,
@@ -2621,7 +2751,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
         case "rewardOutcome": {
-          // REW-06: desfecho sem clique — só log, sem histórico/aviso.
+          // Desfecho sem clique — só log, sem histórico/aviso.
+          // Expirado/conectar (pré-clique ou modal) vira ignorado
+          // persistente: nunca mais tenta/conta/notifica.
+          const motivo = message.diag && message.diag.motivo;
+          if (["expirado", "conectar"].includes(motivo)) {
+            await rememberIgnoredDrop(
+              message.diag.chaveIgnorada, motivo,
+              message.campaign || null);
+          }
           logEvent("recompensa-sem-clique", {
             tipo: message.kind === "bonus" ? "bonus" : "drop",
             canal: message.login || "?",
@@ -2657,11 +2795,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             channel.rewards = ["on", "off"].includes(message.rewards)
               ? message.rewards : "inherit";
             await saveChannels(data.channels);
-            if (channel.tabId != null) {
-              chrome.tabs.sendMessage(channel.tabId, {
-                type: "rewardsConfigChanged",
-              }).catch(() => {});
-            }
+            // Exceção vale também pra aba manual/assumida do canal.
+            await broadcastRewardsConfigChanged();
+            await ensureRewardsAlarms();
           }
           sendResponse(publicState(await getData()));
           break;
@@ -2719,14 +2855,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           await ensureAlarm(settings);
           await ensureRewardsAlarms(settings);
           await setBadge(settings, data.channels);
-          // Abas gerenciadas relêem a config de recompensas na hora.
-          for (const channel of data.channels) {
-            if (channel.tabId != null) {
-              chrome.tabs.sendMessage(channel.tabId, {
-                type: "rewardsConfigChanged",
-              }).catch(() => {});
-            }
-          }
+          // Todas as abas da Twitch relêem a config na hora
+          // (manual/assumida/fora da lista incluídas).
+          await broadcastRewardsConfigChanged();
           sendResponse(await checkLive());
           break;
         }

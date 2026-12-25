@@ -166,8 +166,13 @@ function shouldRemuteLurkTab(channel, tab) {
 
 // ---------- recompensas (baú de pontos + Drops) ----------
 // Tudo opt-in e desligado por padrão. Exceção por canal:
-// "inherit" (segue o global) | "on" | "off". Aba assumida pelo
-// usuário só resgata se ele ligou explicitamente pra aquele canal.
+// "inherit" (segue o global) | "on" (força) | "off" (bloqueia).
+// v3.7.4 (pedido do Bio): baú/Drops ativados valem em QUALQUER aba
+// da Twitch aberta — aba manual, aba assumida pra assistir e canal
+// fora da lista seguem o global (exceção "off" continua bloqueando,
+// "on" continua forçando). A aba assumida segue intocada no resto
+// (mute/qualidade/fechar/mensagem); só a recompensa resgata nela.
+// Canal fora da lista chega aqui como channel=null.
 function rewardEnabledForChannel(settings, channel, kind, assumed = false) {
   if (!settings || settings.rewardsPaused === true) return false;
   const globalOn =
@@ -176,10 +181,8 @@ function rewardEnabledForChannel(settings, channel, kind, assumed = false) {
     : kind === "inventory" ? settings.claimDropsInventory === true
     : false;
   if (kind === "inventory") return globalOn;
-  if (!channel) return false;
-  const override = channel.rewards;
+  const override = channel ? channel.rewards : null;
   if (override === "off") return false;
-  if (assumed) return override === "on"; // ligação explícita no canal
   if (override === "on") return true;
   return globalOn;
 }
@@ -279,4 +282,181 @@ function parseExpiryEstimate(text, now = Date.now()) {
     : /^(hora|horas|hour|hours)$/.test(unit) ? n * 3600000
     : n * 60000;
   return now + ms;
+}
+
+// ---------- Drop expirado / modal (v3.7.4) ----------
+// Caso real: inventário tentava de novo um Drop cuja recompensa já
+// tinha expirado ("Esta recompensa expirou em 20 de out. de 2026 e
+// não está mais disponível para resgate.") — o clique só abria o
+// modal, contava falha e o Drop continuava pendente pra sempre.
+// Estas funções puras classificam cartão/modal ANTES de clicar de
+// novo; o content.js usa as mesmas (lib.js entra antes dele no
+// manifest) e o background guarda os ignorados persistentes.
+
+// Hash estável (djb2) pra identificar campanha/recompensa sem
+// guardar texto cru no log.
+function campaignHashOf(text) {
+  if (!text) return null;
+  let hash = 5381;
+  const value = String(text);
+  for (let i = 0; i < value.length; i++) {
+    hash = ((hash << 5) + hash + value.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+// Chave estável do ignorado persistente: campanha + identidade da
+// recompensa (nome/título do cartão quando houver).
+function rewardIgnoreKey(campaign, rewardName) {
+  const base = [campaign, rewardName]
+    .map((part) => String(part || "").replace(/\s+/g, " ").trim().toLowerCase())
+    .filter(Boolean)
+    .join("|");
+  return base ? "drop-" + campaignHashOf(base) : null;
+}
+
+const DROP_MONTHS = {
+  jan: 0, feb: 1, fev: 1, mar: 2, apr: 3, abr: 3, may: 4, mai: 4,
+  jun: 5, jul: 6, aug: 7, ago: 7, sep: 8, set: 8, sept: 8,
+  oct: 9, out: 9, nov: 10, dec: 11, dez: 11, ene: 0, dic: 11,
+};
+
+// Data completa logo depois de uma palavra de prazo ("expirou em
+// 20 de out. de 2026", "expires Oct 20, 2026", "termina el 20 de
+// octubre de 2026"). Só olha perto da palavra de prazo pra data de
+// INÍCIO da campanha (passada) não virar falso expirado.
+function dropDeadlineFromText(text) {
+  const value = String(text || "").toLowerCase();
+  const keyword =
+    /(expir\w*|termin\w*|encerr\w*|finaliz\w*|venc\w*|caduc\w*|ends?|ended|available until|disponível até|disponible hasta|hasta el|até o dia)/g;
+  let match;
+  while ((match = keyword.exec(value)) !== null) {
+    const window = value.slice(match.index, match.index + 64);
+    // "20 de out. de 2026" / "20 de octubre de 2026" / "20 out 2026"
+    let date = window.match(
+      /(\d{1,2})\s*(?:de\s+)?([a-zç]{3,9})\.?\s*(?:de\s+)?(\d{4})/);
+    if (date && DROP_MONTHS[date[2].slice(0, 3)] != null) {
+      return new Date(Number(date[3]),
+        DROP_MONTHS[date[2].slice(0, 3)], Number(date[1])).getTime();
+    }
+    // "Oct 20, 2026" / "October 20 2026"
+    date = window.match(/([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})/);
+    if (date && DROP_MONTHS[date[1].slice(0, 3)] != null) {
+      return new Date(Number(date[3]),
+        DROP_MONTHS[date[1].slice(0, 3)], Number(date[2])).getTime();
+    }
+    // ISO "2026-10-20" e numérica "20/10/2026" (dia/mês, PT/ES).
+    date = window.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (date) {
+      return new Date(Number(date[1]),
+        Number(date[2]) - 1, Number(date[3])).getTime();
+    }
+    date = window.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (date) {
+      return new Date(Number(date[3]),
+        Number(date[2]) - 1, Number(date[1])).getTime();
+    }
+  }
+  return null;
+}
+
+// "expired" | "unavailable" | null. Cuidado: data de término FUTURA
+// da campanha ("termina em 20 de dez. de 2027", "expira em 2 dias")
+// NÃO é expirado — só passado explícito, indisponível explícito ou
+// prazo legível já vencido.
+function dropUnavailableState(text, now = Date.now()) {
+  const value = String(text || "").toLowerCase();
+  if (!value.trim()) return null;
+  const unavailable =
+    /(não está mais disponível|nao esta mais disponivel|não está disponível|nao esta disponivel|indisponível|indisponivel|no longer available|not available anymore|isn't available|is not available|unavailable|ya no está disponible|no está disponible|no disponible)/;
+  const expiredWords =
+    /\b(expirou|expirado|expirada|expired|expiró|caducó|caducado|caducada|venceu|terminou|encerrado|encerrada|ended)\b/;
+  if (expiredWords.test(value)) return "expired";
+  const deadline = dropDeadlineFromText(value);
+  if (deadline != null) {
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+    if (deadline < startOfToday.getTime()) return "expired";
+    // Prazo futuro legível manda: não é expirado mesmo se o cartão
+    // tiver outra frase genérica de disponibilidade.
+    if (!unavailable.test(value)) return null;
+  }
+  if (unavailable.test(value)) return "unavailable";
+  return null;
+}
+
+// Vincular/conectar conta: NUNCA clicar. Vale pro texto do modal e
+// pro rótulo do botão ("Conectar", "Connect", "Conectar cuenta").
+function isConnectAccountText(text) {
+  const value = String(text || "").toLowerCase();
+  return /(conectar|conecte|connect|vincular|vincule|link your|link account|enlazar|vincula)/.test(value) &&
+    /(conta|account|cuenta|conectar|connect|vincular|link|enlazar)/.test(value);
+}
+
+function isConnectButtonLabel(label) {
+  const value = String(label || "").trim().toLowerCase();
+  return /^(conectar|conecte|connect|vincular|vincule|vincula|link|enlazar|conectar cuenta|connect account)\b/.test(value);
+}
+
+// Botão de confirmação de resgate CLARO dentro do modal. Fechar,
+// cancelar, conectar e gastar pontos nunca são confirmação.
+function isClaimConfirmLabel(label) {
+  const value = String(label || "").trim().toLowerCase();
+  if (!value) return false;
+  if (isConnectButtonLabel(value)) return false;
+  if (REWARD_SPEND_WORDS.test(value)) return false;
+  if (/^(fechar|close|cerrar|cancelar|cancel|voltar|back|agora não|not now|ahora no)\b/.test(value)) {
+    return false;
+  }
+  return /^(confirmar|confirm|confirmar resgate|confirm claim|resgatar|resgatar agora|claim|claim now|reclamar|reclamar ahora|coletar|collect|receber|receber oferta|get|obter|obtener)\b/.test(value);
+}
+
+function isCloseLabel(label) {
+  const value = String(label || "").trim().toLowerCase();
+  return /^(fechar|close|cerrar|×|x)$/.test(value) ||
+    /\b(fechar|close|cerrar)\b/.test(value) && value.length <= 24;
+}
+
+// Classifica o modal que abriu depois do clique. Prioridade:
+// expirado/indisponível > conectar > confirmar > desconhecido.
+// Devolve também o índice do botão de confirmar/fechar, se houver.
+function classifyRewardModal(text, buttonLabels, now = Date.now()) {
+  const labels = Array.isArray(buttonLabels) ? buttonLabels : [];
+  const closeIndex = labels.findIndex((label) => isCloseLabel(label));
+  const unavailable = dropUnavailableState(text, now);
+  if (unavailable) {
+    return { kind: unavailable, confirmIndex: -1, closeIndex };
+  }
+  const connectIndex = labels.findIndex(
+    (label) => isConnectButtonLabel(label));
+  if (connectIndex >= 0 || isConnectAccountText(text)) {
+    return { kind: "connect", confirmIndex: -1, closeIndex };
+  }
+  const confirmIndex = labels.findIndex(
+    (label) => isClaimConfirmLabel(label));
+  if (confirmIndex >= 0) {
+    return { kind: "confirm", confirmIndex, closeIndex };
+  }
+  return { kind: "unknown", confirmIndex: -1, closeIndex };
+}
+
+// Texto de modal/cartão pro log diagnóstico: sanitizado (sem URL,
+// e-mail, @menção nem número longo) e com teto.
+function sanitizeDiagText(text, maxLength = 140) {
+  return String(text || "")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, " ")
+    .replace(/@\w+/g, " ")
+    .replace(/\d{6,}/g, " ")
+    .replace(/[|=\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+// Ignorado persistente ativo? Expirado é permanente (until=null);
+// conectar/modal desconhecido têm backoff (until no futuro).
+function ignoredDropActive(entry, now = Date.now()) {
+  if (!entry || typeof entry !== "object") return false;
+  return entry.until == null || entry.until > now;
 }

@@ -747,8 +747,12 @@
     // ---------- recompensas: baú de pontos + Drops (v3.7.0) ----------
     // Opt-in (config vem do background). Só clica com identificação
     // semântica forte; uma tentativa por aparição, sucesso só quando
-    // o botão some/muda. Aba assumida só resgata se o canal tiver
-    // recompensas ligadas explicitamente (o background decide).
+    // o botão some/muda. v3.7.4: vale em QUALQUER aba da Twitch
+    // (manual, assumida, canal fora da lista) conforme o global e a
+    // exceção por canal — o background decide e manda a config; o
+    // resto da aba assumida continua intocado. Drop expirado/
+    // indisponível ou pedindo vincular conta nunca é clicado de
+    // novo: vira ignorado persistente no background.
     (() => {
       const RESERVED = new Set([
         "videos", "directory", "settings", "subscriptions", "wallet",
@@ -765,6 +769,10 @@
         location.pathname.replace(/\/$/, "") === "/drops/inventory";
       const SPEND = /\b(spend|gastar|gaste|usar pontos|redeem points|canjear|comprar|buy)\b/i;
       let config = null;
+      // Ignorados persistentes (expirado/conectar) vindos do
+      // background + os que esta página já reportou (sem spam).
+      let ignoredKeys = new Set();
+      const reportedIgnoreKeys = new Set();
       let observer = null;
       let observedRoot = null;
       let scanTimer = null;
@@ -788,6 +796,9 @@
             type: "getRewardsConfig", login: pathLogin() || "",
           });
         } catch { config = null; }
+        ignoredKeys = new Set(
+          config && Array.isArray(config.ignoredDrops)
+            ? config.ignoredDrops : []);
         return config;
       }
 
@@ -796,21 +807,10 @@
 
       // REW-06: instrumentação observe-only. Nada aqui muda candidato,
       // espera, clique ou critério de sucesso — só registra o que viu.
-      const sanitizeLabel = (text) => String(text || "")
-        .replace(/https?:\/\/\S+/gi, " ")
-        .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, " ")
-        .replace(/@\w+/g, " ")
-        .replace(/\d{6,}/g, " ")
-        .replace(/[|=\r\n]+/g, " ")
-        .replace(/\s+/g, " ").trim().slice(0, 60);
-      const campaignHash = (text) => {
-        if (!text) return null;
-        let hash = 5381;
-        for (let i = 0; i < text.length; i++) {
-          hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
-        }
-        return hash.toString(36);
-      };
+      // lib.js entra antes do content.js no manifest: as funções
+      // puras de classificação/sanitização são as mesmas dos testes.
+      const sanitizeLabel = (text) => sanitizeDiagText(text, 60);
+      const campaignHash = (text) => campaignHashOf(text);
       const dialogCounts = () => ({
         modal: document.querySelectorAll(
           '[role="dialog"], [aria-modal="true"]').length,
@@ -969,7 +969,7 @@
           if (!/drop/i.test(context + " " + cardText.slice(0, 400))) {
             continue;
           }
-          found.push({ button, card });
+          found.push({ button, card, cardText });
         }
         return found;
       }
@@ -983,13 +983,117 @@
         return clean ? clean.slice(0, 120) : null;
       };
 
+      // Identidade estável do candidato: campanha + nome da
+      // recompensa (título/alt da imagem quando houver). É a chave
+      // do ignorado persistente — expirado nunca é tentado de novo.
+      const annotateCandidate = (candidate) => {
+        if (candidate.ignoreKey !== undefined) return candidate;
+        const campaign = campaignNameOf(candidate.card);
+        let rewardName = null;
+        if (candidate.card) {
+          const titled = candidate.card.querySelector(
+            "[title], img[alt]");
+          rewardName = titled
+            ? (titled.getAttribute("title") ||
+               titled.getAttribute("alt") || null)
+            : null;
+        }
+        candidate.campaign = campaign;
+        candidate.ignoreKey = rewardIgnoreKey(
+          campaign, rewardName) ||
+          rewardIgnoreKey(
+            sanitizeDiagText(candidate.cardText || "", 120), null);
+        // Estado pré-clique pelo texto do cartão: expirado/
+        // indisponível ou pedindo vincular conta = não clicar.
+        candidate.preState =
+          dropUnavailableState(candidate.cardText || "") ||
+          (isConnectAccountText(candidate.cardText || "")
+            ? "connect" : null);
+        return candidate;
+      };
+
+      // Separa quem pode clicar de quem é ignorado (persistente,
+      // expirado pré-clique ou conectar). Ignorado não conta
+      // pendente, não conta falha e não notifica.
+      function partitionCandidates(list) {
+        const claimable = [];
+        const skipped = [];
+        for (const raw of list) {
+          const candidate = annotateCandidate(raw);
+          if (candidate.ignoreKey &&
+              ignoredKeys.has(candidate.ignoreKey)) {
+            skipped.push({ candidate, reason: "ja-ignorado" });
+          } else if (candidate.preState === "expired" ||
+                     candidate.preState === "unavailable") {
+            skipped.push({ candidate, reason: "expirado" });
+          } else if (candidate.preState === "connect") {
+            skipped.push({ candidate, reason: "conectar" });
+          } else {
+            claimable.push(candidate);
+          }
+        }
+        return { claimable, skipped };
+      }
+
+      // Reporta expirado/conectar pré-clique uma vez por chave nesta
+      // página; o background persiste e as próximas varreduras já
+      // recebem a chave na config (nem reporta de novo).
+      function reportSkipped(skipped, source) {
+        for (const { candidate, reason } of skipped) {
+          if (reason === "ja-ignorado" || !candidate.ignoreKey) continue;
+          if (reportedIgnoreKeys.has(candidate.ignoreKey)) continue;
+          reportedIgnoreKeys.add(candidate.ignoreKey);
+          ignoredKeys.add(candidate.ignoreKey);
+          report({
+            type: "rewardOutcome", kind: "drop",
+            login: pathLogin(), source,
+            campaign: candidate.campaign,
+            diag: {
+              motivo: reason,
+              modalTipo: candidate.preState,
+              campanhaHash: campaignHash(candidate.campaign),
+              chaveIgnorada: candidate.ignoreKey,
+              modalTexto: sanitizeDiagText(candidate.cardText || ""),
+            },
+          });
+        }
+      }
+
+      const modalElements = () => [...document.querySelectorAll(
+        '[role="dialog"], [aria-modal="true"]')].filter(visible);
+      const modalButtons = (modal) => [...modal.querySelectorAll(
+        'button, [role="button"]')].filter(visible);
+      const modalButtonLabel = (button) =>
+        ((button.getAttribute("aria-label") || "") + " " +
+         (button.textContent || "")).replace(/\s+/g, " ").trim();
+
+      // Fecha o modal que o nosso clique abriu: botão Fechar/X ou
+      // Escape. Nunca clica em conectar/confirmar aqui.
+      async function closeModal(modal, classification) {
+        const buttons = modalButtons(modal);
+        const closeButton = classification.closeIndex >= 0
+          ? buttons[classification.closeIndex] : null;
+        if (closeButton) closeButton.click();
+        else {
+          document.dispatchEvent(new KeyboardEvent("keydown", {
+            key: "Escape", code: "Escape", keyCode: 27, bubbles: true,
+          }));
+        }
+        await new Promise((r) => setTimeout(r, 600));
+        return !document.contains(modal) || !visible(modal);
+      }
+
+      // Retorna "ok" | "failed" | "ignored". Ignorado (expirado/
+      // conectar) não é falha, não fica pendente e não notifica.
       async function claimOneDrop(candidate, source, meta = {}) {
-        const { button, card } = candidate;
+        annotateCandidate(candidate);
+        const { button } = candidate;
+        const campaign = candidate.campaign;
         attempted.add(button);
-        const campaign = campaignNameOf(card);
         const id = attemptId("drop");
         const pre = { ...snapshotPre(button),
-          campanhaHash: campaignHash(campaign), ...meta };
+          campanhaHash: campaignHash(campaign),
+          chaveIgnorada: candidate.ignoreKey, ...meta };
         const labelPre = pre.rotulo;
         report({ type: "rewardDetected", kind: "drop",
                  login: pathLogin(), diag: publicDiag(pre) });
@@ -1001,10 +1105,10 @@
             diag: { motivo: "sumiu-antes",
               esperaPreMs: Date.now() - waitStarted,
               ...publicDiag(pre) } });
-          return true;
+          return "ok";
         }
-        // REW-04: na live, config desligada/assumida durante a espera
-        // cancela o clique. Inventário não muda.
+        // Config desligada/pausada durante a espera cancela o
+        // clique na live. Inventário não muda no meio.
         if (source === "live" &&
             (!config || !config.drops || config.paused)) {
           report({ type: "rewardOutcome", kind: "drop",
@@ -1012,16 +1116,98 @@
             diag: { motivo: "config-desligada-antes-clique",
               esperaPreMs: Date.now() - waitStarted,
               ...publicDiag(pre) } });
-          return false;
+          return "failed";
         }
+        const modalsBefore = new Set(modalElements());
         const clickAt = Date.now();
         button.click();
-        await new Promise((r) => setTimeout(r, 2500));
+        // Espera um modal NOVO aparecer (se for abrir, abre rápido).
+        let modal = null;
+        for (let i = 0; i < 8 && !modal; i++) {
+          await new Promise((r) => setTimeout(r, 300));
+          modal = modalElements().find((el) => !modalsBefore.has(el)) ||
+            null;
+          if (!document.contains(button) || !visible(button) ||
+              button.disabled) break;
+        }
+        if (modal) {
+          const labels = modalButtons(modal).map(modalButtonLabel);
+          const modalText = modal.textContent || "";
+          const classification = classifyRewardModal(modalText, labels);
+          const modalDiag = {
+            modalTipo: classification.kind,
+            modalTexto: sanitizeDiagText(modalText),
+            campanhaHash: campaignHash(campaign),
+            chaveIgnorada: candidate.ignoreKey,
+            esperaPreMs: clickAt - waitStarted,
+            confirmacaoMs: Date.now() - clickAt,
+            ...publicDiag(pre),
+          };
+          if (classification.kind === "expired" ||
+              classification.kind === "unavailable" ||
+              classification.kind === "connect") {
+            // Expirado/indisponível ou vincular conta: fecha o
+            // modal, marca ignorado persistente e nunca mais tenta.
+            // "Conectar/Connect/Conectar cuenta" NUNCA é clicado.
+            const motivo = classification.kind === "connect"
+              ? "conectar" : "expirado";
+            const closed = await closeModal(modal, classification);
+            if (candidate.ignoreKey) {
+              reportedIgnoreKeys.add(candidate.ignoreKey);
+              ignoredKeys.add(candidate.ignoreKey);
+            }
+            report({ type: "rewardOutcome", kind: "drop",
+              login: pathLogin(), source, campaign,
+              diag: { ...modalDiag, motivo, modalFechado: closed } });
+            return "ignored";
+          }
+          if (classification.kind === "confirm") {
+            // Confirmação legítima de resgate: confirma 1x e
+            // verifica o sumiço do botão original.
+            const confirmButton =
+              modalButtons(modal)[classification.confirmIndex];
+            if (confirmButton && !isConnectButtonLabel(
+                modalButtonLabel(confirmButton))) {
+              confirmButton.click();
+              await new Promise((r) => setTimeout(r, 2500));
+              const ok = !document.contains(button) ||
+                !visible(button) || button.disabled;
+              const pos = snapshotPos(button, pre, labelPre);
+              const motivo = ok ? "modal-confirmado-ok"
+                : "modal-confirmado-sem-mudanca";
+              report({
+                type: "rewardResult", kind: "drop", ok, reason: motivo,
+                login: pathLogin(), campaign, source, attemptId: id,
+                diag: { ...modalDiag, motivo, confirmouModal: true,
+                  confirmacaoMs: Date.now() - clickAt,
+                  ...publicDiag(pos) },
+              });
+              return ok ? "ok" : "failed";
+            }
+          }
+          // Modal desconhecido: não clica em nada dentro dele,
+          // fecha se der, registra o texto sanitizado e entra em
+          // backoff persistente (background) pra não repetir spam.
+          const closed = await closeModal(modal, classification);
+          if (candidate.ignoreKey) {
+            reportedIgnoreKeys.add(candidate.ignoreKey);
+            ignoredKeys.add(candidate.ignoreKey);
+          }
+          const pos = snapshotPos(button, pre, labelPre);
+          report({
+            type: "rewardResult", kind: "drop", ok: false,
+            reason: "modal-desconhecido",
+            login: pathLogin(), campaign, source, attemptId: id,
+            diag: { ...modalDiag, motivo: "modal-desconhecido",
+              modalFechado: closed, ...publicDiag(pos) },
+          });
+          return "ignored";
+        }
+        await new Promise((r) => setTimeout(r, 100));
         const ok = !document.contains(button) || !visible(button) ||
           button.disabled;
         const pos = snapshotPos(button, pre, labelPre);
         const motivo = ok ? "clicado-ok"
-          : pos.modalNovo ? "modal"
           : pos._labelMudou ? "rotulo-mudou" : "clicado-sem-mudanca";
         report({
           type: "rewardResult", kind: "drop", ok, reason: motivo,
@@ -1030,18 +1216,20 @@
             confirmacaoMs: Date.now() - clickAt,
             ...publicDiag(pre), ...publicDiag(pos) },
         });
-        return ok;
+        return ok ? "ok" : "failed";
       }
 
       async function claimDropsLive() {
         if (dropBusy || !config || !config.drops) return;
         if (Date.now() - lastDropAttempt < 60000) return;
-        const candidates = dropClaimCandidates(document);
-        if (!candidates.length) return;
+        const { claimable, skipped } = partitionCandidates(
+          dropClaimCandidates(document));
+        reportSkipped(skipped, "live");
+        if (!claimable.length) return;
         dropBusy = true;
         try {
           lastDropAttempt = Date.now();
-          await claimOneDrop(candidates[0], "live");
+          await claimOneDrop(claimable[0], "live");
         } finally { dropBusy = false; }
       }
 
@@ -1093,36 +1281,49 @@
         const msAteMain = Date.now() - started;
         await new Promise((r) => setTimeout(r, 2000));
         const list = dropClaimCandidates(document).slice(0, 20);
-        const pendingOf = (candidate) => ({
-          campaign: campaignNameOf(candidate.card),
-          expiresAt: parseExpiryFromText(
-            candidate.card ? candidate.card.textContent : ""),
-        });
-        const pending = list.map(pendingOf);
+        const pendingOf = (candidate) => {
+          annotateCandidate(candidate);
+          return {
+            campaign: candidate.campaign,
+            ignoreKey: candidate.ignoreKey,
+            expiresAt: parseExpiryFromText(candidate.cardText || ""),
+          };
+        };
+        // Expirado/indisponível/conectar e já-ignorado saem da
+        // conta: não tenta, não é pendente, não é falha.
+        const { claimable, skipped } = partitionCandidates(list);
+        reportSkipped(skipped, "inventory");
+        const pending = claimable.map(pendingOf);
         const progress = readProgress();
         const failed = [];
         let confirmados = 0;
+        let ignorados = skipped.length;
         const willClaim = !!(config && config.inventory && !config.paused);
         if (willClaim) {
-          for (let i = 0; i < list.length; i++) {
-            const ok = await claimOneDrop(list[i], "inventory", {
+          for (let i = 0; i < claimable.length; i++) {
+            const status = await claimOneDrop(claimable[i], "inventory", {
               indice: i, candidatos: list.length, msAteMain,
               abaCriada: meta.createdTab === true,
             });
             // REW-03: quem falhou continua pendente (antes sumia da
             // lista porque o recálculo filtrava os já tentados).
-            if (ok) confirmados += 1;
+            // Ignorado (modal expirado/conectar) sai de tudo.
+            if (status === "ok") confirmados += 1;
+            else if (status === "ignored") ignorados += 1;
             else failed.push(pending[i]);
             await new Promise((r) => setTimeout(r, 800));
           }
         }
-        const remaining = dropClaimCandidates(document)
-          .slice(0, 20).map(pendingOf);
+        const remainingParts = partitionCandidates(
+          dropClaimCandidates(document).slice(0, 20));
+        reportSkipped(remainingParts.skipped, "inventory");
+        const remaining = remainingParts.claimable.map(pendingOf);
         const seen = new Set();
         const finalPending = (willClaim
           ? [...failed, ...remaining] : pending)
           .filter((drop) => {
-            const key = (drop.campaign || "") + "|" + (drop.expiresAt || "");
+            const key = drop.ignoreKey ||
+              (drop.campaign || "") + "|" + (drop.expiresAt || "");
             if (seen.has(key)) return false;
             seen.add(key);
             return true;
@@ -1135,8 +1336,8 @@
             motivo: meta.reason || "desconhecido",
             abaCriada: meta.createdTab === true,
             msAteMain, candidatos: list.length,
-            tentados: willClaim ? list.length : 0,
-            confirmados, falhas: failed.length,
+            tentados: willClaim ? claimable.length : 0,
+            confirmados, falhas: failed.length, ignorados,
             pendentes: finalPending.length,
             duracaoMs: Date.now() - started,
             readyState: document.readyState, oculta: document.hidden,
@@ -1147,6 +1348,10 @@
       function scan() {
         if (!config || config.paused) return;
         if (isInventoryPage()) return; // inventário só sob comando
+        // Baú/Drop da live só em página de canal (login na URL):
+        // vale pra aba manual, assumida ou fora da lista — quem
+        // decide é a config do background pra este login.
+        if (!pathLogin()) return;
         claimBonus().catch(() => {});
         claimDropsLive().catch(() => {});
       }
@@ -1182,8 +1387,9 @@
       chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (message.type === "rewardsScan") { refresh(); return; }
         if (message.type === "rewardsConfigChanged") { refresh(); return; }
-        // REW-04: assumiu a aba — relê a config na hora, sem esperar
-        // o alarme de 1 min (que nem manda scan pra aba assumida).
+        // Assumiu a aba: relê a config na hora. v3.7.4: a assumida
+        // continua resgatando recompensa (só isso; o resto dela
+        // segue intocado), então o refresh já varre.
         if (message.type === "tabAssumed") { refresh(); return; }
         if (message.type === "rewardsInventoryScan") {
           (async () => {
@@ -1198,12 +1404,15 @@
         }
         if (message.type === "rewardsTestSelectors") {
           const { summary, button } = findBonusButton();
+          const parts = partitionCandidates(
+            dropClaimCandidates(document));
           sendResponse({
             login: pathLogin(),
             inventoryPage: isInventoryPage(),
             pointsSummaryFound: !!summary,
             bonusPresent: !!button,
-            dropButtons: dropClaimCandidates(document).length,
+            dropButtons: parts.claimable.length,
+            dropIgnored: parts.skipped.length,
             progressItems: readProgress().length,
             config,
           });
