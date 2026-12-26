@@ -2245,8 +2245,10 @@ async function rewardsScanTabs() {
 
 // ---------- inventário: entrega, episódio de falha, limpeza ----------
 // Estado persistido (rewardsState):
-//   inventoryScan {scanId, tabId, createdTab, reason, attempt,
-//     startedAt, sentAt, deadlineAt} — varredura em andamento;
+//   inventoryScan {scanId, tabId, createdTab, userActivated,
+//     reason, attempt, startedAt, sentAt, deadlineAt} — varredura
+//     em andamento (userActivated: usuário ativou a aba criada
+//     durante a varredura, ela virou dele e nunca fecha);
 //   inventoryFailure {count, firstAt, lastAt, lastKind, retryAt,
 //     notifyAt, notifiedAt} — episódio de falha aberto;
 //   inventoryScanSeq/inventoryLastSuccessSeq/
@@ -2293,24 +2295,95 @@ function notifyInventoryFailure(failure) {
   });
 }
 
-// Limpeza da aba criada pra varrer: só fecha se ela continua sendo
-// a nossa aba de inventário (marcador na URL, ainda no inventário)
-// e o usuário não ativou ela. Ativou/navegou/perdeu o marcador:
-// desanexa sem fechar. Aba reutilizada do usuário nunca fecha.
+// Usuário ativou a aba criada pra varrer: ela vira dele e nunca
+// fecha (v3.7.6). A flag fica persistida no inventoryScan, então
+// vale mesmo se ele trocar de aba depois — e a limpeza não confia
+// só em tab.active, que pode estar true sem ele ter ativado (ex.:
+// outra aba fechou e o navegador promoveu esta).
+async function noteInventoryTabActivated(tabId) {
+  const state = await readRewardsState();
+  const scan = state.inventoryScan;
+  if (!scan || scan.createdTab !== true || scan.tabId !== tabId ||
+      scan.userActivated === true) {
+    return false;
+  }
+  let marked = false;
+  await updateRewardsState((s) => {
+    const current = s.inventoryScan;
+    if (current && current.scanId === scan.scanId &&
+        current.tabId === tabId && current.createdTab === true) {
+      current.userActivated = true;
+      marked = true;
+    }
+  });
+  if (marked) {
+    logEvent("inventario-aba-ativada", { scanId: scan.scanId });
+  }
+  return marked;
+}
+
+// Snapshot do scan com a flag userActivated fresca do estado
+// persistido (pela fila serial, pra serializar com o
+// onActivated). Quem limpa depois de o scan já ter sido limpo do
+// estado (falha terminal/watchdog) captura a flag antes.
+async function scanWithFreshActivation(scan) {
+  if (!scan || scan.userActivated === true) return scan;
+  let fresh = false;
+  await updateRewardsState((state) => {
+    const current = state.inventoryScan;
+    if (current && current.tabId === scan.tabId &&
+        current.userActivated === true &&
+        (!scan.scanId || current.scanId === scan.scanId)) {
+      fresh = true;
+    }
+  }).catch(() => {});
+  return fresh ? { ...scan, userActivated: true } : scan;
+}
+
+// Limpeza da aba da varredura (v3.7.6): aba criada pela extensão
+// (createdTab + tabId do scan persistido) fecha SEMPRE ao fim —
+// sem candidatos, só ignorados, com resgate, falha, watchdog,
+// não-entregue — desde que ainda esteja na página do inventário.
+// O marcador ?lurkerino_ext=inventory NÃO é exigido: a Twitch
+// (SPA) remove a query ao carregar, e exigir o marcador deixava a
+// aba órfã aberta pra sempre (e a varredura seguinte reutilizava
+// ela como se fosse do usuário). Só desanexa sem fechar se o
+// usuário ativou a aba durante a varredura (userActivated) ou se
+// ela navegou pra fora do inventário. Aba pré-existente do
+// usuário reutilizada nunca fecha; aba já aberta COM marcador é
+// nossa de varredura anterior e entra como createdTab (ver
+// runInventoryScanInner). Todo caminho loga inventario-limpeza.
 async function cleanupInventoryTab(scan, motivo) {
   if (!scan || scan.createdTab !== true || scan.tabId == null) {
+    logEvent("inventario-limpeza", {
+      resultado: "aba-usuario", motivo,
+      scanId: (scan && scan.scanId) || null,
+    });
     return "aba-usuario";
   }
+  // Flag fresca + dono atual da aba, pela fila serial: se outra
+  // geração já está varrendo nesta aba, ela é dela agora e não
+  // fecha aqui (a limpeza daquela geração fecha).
+  let userActivated = scan.userActivated === true;
+  let occupiedByOther = false;
+  await updateRewardsState((state) => {
+    const current = state.inventoryScan;
+    if (current && current.tabId === scan.tabId) {
+      if (current.userActivated === true) userActivated = true;
+      if (current.scanId !== scan.scanId) occupiedByOther = true;
+    }
+  }).catch(() => {});
   let tab = null;
   let resultado = null;
   try { tab = await chrome.tabs.get(scan.tabId); }
   catch { resultado = "aba-sumiu"; }
   if (tab) {
-    if (tab.active) resultado = "desanexada-ativa";
-    else if (!isInventoryTabUrl(tab.url)) {
+    if (userActivated) {
+      resultado = "desanexada-ativada-pelo-usuario";
+    } else if (occupiedByOther) {
+      resultado = "desanexada-ocupada";
+    } else if (!isInventoryTabUrl(tab.url)) {
       resultado = "desanexada-navegou";
-    } else if (!hasInventoryTabMarker(tab.url)) {
-      resultado = "desanexada-sem-marcador";
     } else {
       markAutoClosing(scan.tabId);
       await chrome.tabs.remove(scan.tabId).catch(() => {});
@@ -2473,10 +2546,12 @@ async function handleInventoryWatchdog() {
     return { rescheduled: true };
   }
   const kind = scan.sentAt ? "sem-relatorio" : "nao-entregue";
+  // Captura userActivated antes de a falha terminal limpar o scan.
+  const scanLimpeza = await scanWithFreshActivation(scan);
   const transition = await recordInventoryFailure({
     scanId: scan.scanId, reason: scan.reason || "alarm", kind,
   });
-  const limpeza = await cleanupInventoryTab(scan, "watchdog");
+  const limpeza = await cleanupInventoryTab(scanLimpeza, "watchdog");
   logEvent("inventario-watchdog", {
     resultado: transition && transition.action === "falha"
       ? "sem-relatorio" : "superado",
@@ -2605,9 +2680,12 @@ async function handleInventoryNotify() {
 
 // Varredura do inventário: só com opção ligada e alguma aba Twitch
 // aberta. Não duplica inventário que o usuário já tenha aberto (usa
-// aquela aba, sem fechar); senão cria aba inativa com marcador e
-// fecha só ela. Ignorado (desligado/rodando/sem-aba) não conta
-// falha nem notifica; varredura que começa substitui o retry.
+// aquela aba, sem fechar); inventário já aberto COM o marcador
+// lurkerino_ext=inventory é aba nossa de varredura anterior: usa e
+// fecha ao fim, como criada (v3.7.6). Sem inventário aberto, cria
+// aba inativa com marcador e fecha só ela. Ignorado
+// (desligado/rodando/sem-aba) não conta falha nem notifica;
+// varredura que começa substitui o retry.
 async function runInventoryScan(reason = "alarm") {
   if (inventoryScanClaim) {
     logEvent("inventario-varredura", {
@@ -2663,7 +2741,13 @@ async function runInventoryScanInner(reason) {
     phase = "criar-aba";
     const inventoryTabs = tabs.filter((tab) =>
       isInventoryTabUrl(tab.url));
-    target = inventoryTabs.find((tab) => !tab.discarded) ||
+    // Prefere aba nossa esquecida (com marcador, não descartada)
+    // pra varrer nela e fechar ao fim, sem tocar na do usuário;
+    // depois a do usuário; descartadas por último (mesma ordem).
+    target = inventoryTabs.find((tab) =>
+        !tab.discarded && hasInventoryTabMarker(tab.url)) ||
+      inventoryTabs.find((tab) => !tab.discarded) ||
+      inventoryTabs.find((tab) => hasInventoryTabMarker(tab.url)) ||
       inventoryTabs[0] || null;
     if (!target) {
       const mainWindow = await getMainWindow();
@@ -2672,6 +2756,11 @@ async function runInventoryScanInner(reason) {
         active: false,
         ...(mainWindow ? { windowId: mainWindow.id } : {}),
       });
+      createdTab = true;
+      keepTabAwake(target.id);
+    } else if (hasInventoryTabMarker(target.url)) {
+      // Aba nossa de varredura anterior que ficou aberta: trata
+      // como criada (fecha ao fim, salvo se o usuário ativar).
       createdTab = true;
       keepTabAwake(target.id);
     }
@@ -2686,6 +2775,7 @@ async function runInventoryScanInner(reason) {
           (Math.random().toString(36).slice(2, 9) + "xxxx").slice(0, 7),
         tabId: target.id,
         createdTab,
+        userActivated: false,
         reason,
         attempt: (validInventoryFailure(state.inventoryFailure)
           ? Math.floor(state.inventoryFailure.count) : 0) + 1,
@@ -2703,11 +2793,11 @@ async function runInventoryScanInner(reason) {
       return created;
     });
     if (!scan) {
-      const limpeza = createdTab
-        ? await cleanupInventoryTab(
-            { tabId: target.id, createdTab: true, scanId: null },
-            "corrida")
-        : "aba-usuario";
+      const limpeza = await cleanupInventoryTab(
+        createdTab
+          ? { tabId: target.id, createdTab: true, scanId: null }
+          : null,
+        "corrida");
       logEvent("inventario-varredura", {
         resultado: "ignorado-rodando", motivoScan: reason, limpeza,
       });
@@ -2805,13 +2895,23 @@ async function runInventoryScanInner(reason) {
       });
       return { ok: true, createdTab, scanId: scan.scanId, status };
     }
+    // Captura userActivated antes de a falha limpar o scan; a aba
+    // criada fecha mesmo com retry agendado (v3.7.6).
+    const scanLimpeza = await scanWithFreshActivation(scan);
     const transition = await recordInventoryFailure({
       scanId: scan.scanId, reason, kind: erroKind || "outro",
     });
     // Busy: outra geração varrendo na aba — não fecha a aba dela.
-    const limpeza = status === "busy"
-      ? "desanexada-ocupada"
-      : await cleanupInventoryTab(scan, "nao-entregue");
+    let limpeza;
+    if (status === "busy") {
+      limpeza = "desanexada-ocupada";
+      logEvent("inventario-limpeza", {
+        resultado: limpeza, motivo: "nao-entregue",
+        scanId: scan.scanId,
+      });
+    } else {
+      limpeza = await cleanupInventoryTab(scanLimpeza, "nao-entregue");
+    }
     logEvent("inventario-varredura", {
       resultado: "nao-entregue", motivoScan: reason,
       scanId: scan.scanId, tentativa: scan.attempt,
@@ -2839,14 +2939,16 @@ async function runInventoryScanInner(reason) {
     }
     // Exceção criando/persistindo/enviando: conta a falha, limpa o
     // estado (recordInventoryFailure) e a aba criada.
+    const scanLimpeza = scan
+      ? await scanWithFreshActivation(scan) : null;
     const transition = await recordInventoryFailure({
       scanId: scan ? scan.scanId : null, reason, kind,
     }).catch(() => null);
-    const limpeza = createdTab && target
-      ? await cleanupInventoryTab(
-          scan || { tabId: target.id, createdTab: true, scanId: null },
-          "excecao")
-      : "aba-usuario";
+    const limpeza = await cleanupInventoryTab(
+      scanLimpeza || (createdTab && target
+        ? { tabId: target.id, createdTab: true, scanId: null }
+        : null),
+      "excecao");
     logEvent("inventario-varredura", {
       resultado: "nao-entregue", motivoScan: reason,
       scanId: scan ? scan.scanId : null,
@@ -2942,9 +3044,10 @@ async function handleInventoryReport(message, senderTabId) {
         }));
     }
   }
-  const limpeza = transition.scan
-    ? await cleanupInventoryTab(transition.scan, "relatorio")
-    : "aba-usuario";
+  // Sem scan atual (atrasado/legado) cleanup só loga aba-usuario,
+  // sem tocar na aba de uma varredura mais nova pendente.
+  const limpeza = await cleanupInventoryTab(
+    transition.scan, "relatorio");
   return { ok: true, action: transition.action, limpeza };
 }
 
@@ -3897,6 +4000,10 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
       popupPorts.delete(port);
     }
   }
+  // Usuário ativou a aba criada pra varrer o inventário: ela vira
+  // dele e a limpeza nunca fecha (v3.7.6). Antes dos guardas do
+  // lurk, que não têm relação com a aba do inventário.
+  try { await noteInventoryTabActivated(tabId); } catch {}
   // Usuário ativou a aba de lurk pra assistir: marca como assumida
   // (exceto a ativação transitória ao mover da janelinha e a própria
   // janelinha de pré-carregamento).

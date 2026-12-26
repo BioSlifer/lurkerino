@@ -319,6 +319,27 @@ um arquivo antes. O log fica guardado dentro da extensão (últimos
 no painel gera o `lurkerino-log.txt` na hora. Ligar/desligar o
 registro e o formato das linhas continuam os mesmos.
 
+## v3.7.6 — aba do inventário não fica mais aberta
+
+Correção do bug reportado em 26/12: a varredura do inventário de
+Drops abria uma aba e deixava ela aberta quando não tinha nada pra
+resgatar. A causa: a limpeza só fechava a aba criada se a URL ainda
+tivesse o marcador `?lurkerino_ext=inventory`, mas a Twitch remove
+essa query ao carregar a página — a aba era desanexada e, na
+varredura seguinte, reutilizada como se fosse tua, pra sempre.
+
+Agora a aba criada pela extensão fecha **sempre** ao fim da
+varredura — sem candidatos, só Drops ignorados, com resgate, em
+falha, no watchdog e quando o pedido nem entrega (mesmo com retry
+agendado) — desde que ainda esteja na página do inventário. Se tu
+**ativar** a aba criada durante a varredura, ela vira tua e nunca
+fecha, mesmo trocando de aba depois. Se ela navegar pra fora do
+inventário, também fica. Aba de inventário que tu já tinha aberta
+continua nunca sendo fechada; se ela ainda tiver o marcador da
+extensão (sobra de varredura anterior), é tratada como nossa e
+fecha ao fim. O log de diagnóstico registra cada limpeza
+(`inventario-limpeza`) com o resultado e o motivo.
+
 ## v3.7.5 — log enxuto, mensagem honesta e inventário paciente
 
 Quatro pontos do log real de 26/12, pesquisados e debatidos com as

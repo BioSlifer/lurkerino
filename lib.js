@@ -811,8 +811,10 @@ function inventoryScanSeq(scanId) {
   return Number(scanId.split("-")[1]);
 }
 
-// URL da página de inventário? (query/fragmento não importam; o
-// marcador lurkerino_ext=inventory é checado à parte, na limpeza).
+// URL da página de inventário? (query/fragmento não importam). O
+// marcador lurkerino_ext=inventory só identifica aba nossa já
+// aberta ao reutilizar (v3.7.6): a limpeza não exige marcador,
+// porque a Twitch remove a query ao carregar a página.
 function isInventoryTabUrl(url) {
   try {
     return new URL(url).pathname.replace(/\/$/, "") ===
