@@ -152,6 +152,14 @@ oficial da Twitch, não pede login nem senha, e não coleta dados de uso.
 - No Vivaldi, o popup da extensão nem sempre fecha ao clicar fora (bug
   conhecido do navegador); ele recolhe visualmente.
 
+## Compatibilidade Chromium
+
+Funciona em Chrome, Vivaldi, Brave e Edge. Se as notificações não
+aparecerem no Brave, ative "Usar serviços do Google para mensagens
+push" em brave://settings/privacy. Pra depurar no Vivaldi:
+vivaldi://extensions → cartão do Lurkerino → Inspecionar o Service
+Worker.
+
 ## v3.0 — reformulação
 
 Motor de status rápido (consultas em paralelo, timeouts curtos,
@@ -176,13 +184,16 @@ teto de 24 envios por live, variação de até 20% no intervalo e
 respeito ao horário de silêncio. A permissão `contextMenus` serve
 só pro botão direito "Adicionar ao Lurkerino".
 
-## Compatibilidade Chromium
+## v3.5
 
-Funciona em Chrome, Vivaldi, Brave e Edge. Se as notificações não
-aparecerem no Brave, ative "Usar serviços do Google para mensagens
-push" em brave://settings/privacy. Pra depurar no Vivaldi:
-vivaldi://extensions → cartão do Lurkerino → Inspecionar o Service
-Worker.
+Modo 🤩 removido por enquanto; backup só exportar/importar (importar substitui); checador de áudio do player na janelinha antes de mover pra janela principal.
+
+## v3.6.0
+
+Popup só-avatar: botão só "Abrir", nome no hover do avatar, borda
+vermelha no avatar quando online, ⭐ Principal sem mensagem no chat
+(mensagem é só do 👀 Lurk) e reenvio da mensagem automática depois
+de 1 dia.
 
 ## v3.6.1
 
@@ -194,17 +205,6 @@ prévia na confirmação e `schemaVersion` no export. Estado
 distinto de offline e fora do número do ícone. Popup só-avatar com
 nome+status em `aria-label`/`title` e nome aparecendo também no foco
 de teclado.
-
-## v3.5
-
-Modo 🤩 removido por enquanto; backup só exportar/importar (importar substitui); checador de áudio do player na janelinha antes de mover pra janela principal.
-
-## v3.6.0
-
-Popup só-avatar: botão só "Abrir", nome no hover do avatar, borda
-vermelha no avatar quando online, ⭐ Principal sem mensagem no chat
-(mensagem é só do 👀 Lurk) e reenvio da mensagem automática depois
-de 1 dia.
 
 ## v3.6.2 — revisão profunda
 
@@ -319,55 +319,6 @@ um arquivo antes. O log fica guardado dentro da extensão (últimos
 no painel gera o `lurkerino-log.txt` na hora. Ligar/desligar o
 registro e o formato das linhas continuam os mesmos.
 
-## v3.7.6 — aba do inventário não fica mais aberta
-
-Correção do bug reportado em 26/12: a varredura do inventário de
-Drops abria uma aba e deixava ela aberta quando não tinha nada pra
-resgatar. A causa: a limpeza só fechava a aba criada se a URL ainda
-tivesse o marcador `?lurkerino_ext=inventory`, mas a Twitch remove
-essa query ao carregar a página — a aba era desanexada e, na
-varredura seguinte, reutilizada como se fosse tua, pra sempre.
-
-Agora a aba criada pela extensão fecha **sempre** ao fim da
-varredura — sem candidatos, só Drops ignorados, com resgate, em
-falha, no watchdog e quando o pedido nem entrega (mesmo com retry
-agendado) — desde que ainda esteja na página do inventário. Se tu
-**ativar** a aba criada durante a varredura, ela vira tua e nunca
-fecha, mesmo trocando de aba depois. Se ela navegar pra fora do
-inventário, também fica. Aba de inventário que tu já tinha aberta
-continua nunca sendo fechada; se ela ainda tiver o marcador da
-extensão (sobra de varredura anterior), é tratada como nossa e
-fecha ao fim. O log de diagnóstico registra cada limpeza
-(`inventario-limpeza`) com o resultado e o motivo.
-
-## v3.7.5 — log enxuto, mensagem honesta e inventário paciente
-
-Quatro pontos do log real de 26/12, pesquisados e debatidos com as
-IAs amigas antes de implementar:
-
-- **Log sem spam de scan**: o alarme de 1 minuto que acorda as abas
-  continua igual, mas o log só registra quando o estado muda
-  (número de abas elegíveis, pausado, desligado) + um resumo a cada
-  15 minutos. O teto continua 1000 eventos — agora eles cobrem
-  muito mais tempo. O painel mostra o tamanho guardado por tipo de
-  dado (log, históricos, canais…), sem permissão nova.
-- **Mensagem no chat em 3 estados**: antes de clicar em enviar, a
-  extensão grava a intenção; depois classifica **confirmada**,
-  **incerta** (clicou mas não deu pra confirmar — nunca reenvia pra
-  não duplicar, bloqueia nova tentativa por 24h e avisa com texto
-  honesto) ou **não enviada** (rascunho teu, aba assumida, recusa
-  explícita da Twitch tipo modo lento/só seguidores). Confirmação
-  tardia só de leitura pode promover incerta pra confirmada.
-  Rascunho nunca é apagado e aba assumida não é tocada.
-- **Inventário paciente**: se a varredura de Drops não conseguir
-  entregar o pedido pra aba, o erro entra classificado no log, ela
-  tenta de novo uma vez em ~10 minutos e só te avisa na segunda
-  falha seguida ou se ficar mais de ~2 horas sem varredura boa
-  (varredura manual que falha avisa na hora). Cada varredura tem
-  identidade própria pra nunca clicar duas vezes no mesmo Drop, e
-  a aba criada pela extensão é fechada por alarme — aba tua nunca
-  é fechada.
-
 ## v3.7.4 — recompensas em toda aba + Drop expirado ignorado
 
 Dois pedidos do Bio depois do teste real de 25/12:
@@ -396,3 +347,52 @@ Dois pedidos do Bio depois do teste real de 25/12:
 - O painel mostra quantos Drops expirados/indisponíveis estão
   ignorados, e o log de diagnóstico registra o texto sanitizado do
   modal e o canal (login da URL) de cada detecção/resgate.
+## v3.7.5 — log enxuto, mensagem honesta e inventário paciente
+
+Quatro pontos do log real de 26/12, pesquisados e debatidos com as
+IAs amigas antes de implementar:
+
+- **Log sem spam de scan**: o alarme de 1 minuto que acorda as abas
+  continua igual, mas o log só registra quando o estado muda
+  (número de abas elegíveis, pausado, desligado) + um resumo a cada
+  15 minutos. O teto continua 1000 eventos — agora eles cobrem
+  muito mais tempo. O painel mostra o tamanho guardado por tipo de
+  dado (log, históricos, canais…), sem permissão nova.
+- **Mensagem no chat em 3 estados**: antes de clicar em enviar, a
+  extensão grava a intenção; depois classifica **confirmada**,
+  **incerta** (clicou mas não deu pra confirmar — nunca reenvia pra
+  não duplicar, bloqueia nova tentativa por 24h e avisa com texto
+  honesto) ou **não enviada** (rascunho teu, aba assumida, recusa
+  explícita da Twitch tipo modo lento/só seguidores). Confirmação
+  tardia só de leitura pode promover incerta pra confirmada.
+  Rascunho nunca é apagado e aba assumida não é tocada.
+- **Inventário paciente**: se a varredura de Drops não conseguir
+  entregar o pedido pra aba, o erro entra classificado no log, ela
+  tenta de novo uma vez em ~10 minutos e só te avisa na segunda
+  falha seguida ou se ficar mais de ~2 horas sem varredura boa
+  (varredura manual que falha avisa na hora). Cada varredura tem
+  identidade própria pra nunca clicar duas vezes no mesmo Drop, e
+  a aba criada pela extensão é fechada por alarme — aba tua nunca
+  é fechada.
+
+## v3.7.6 — aba do inventário não fica mais aberta
+
+Correção do bug reportado em 26/12: a varredura do inventário de
+Drops abria uma aba e deixava ela aberta quando não tinha nada pra
+resgatar. A causa: a limpeza só fechava a aba criada se a URL ainda
+tivesse o marcador `?lurkerino_ext=inventory`, mas a Twitch remove
+essa query ao carregar a página — a aba era desanexada e, na
+varredura seguinte, reutilizada como se fosse tua, pra sempre.
+
+Agora a aba criada pela extensão fecha **sempre** ao fim da
+varredura — sem candidatos, só Drops ignorados, com resgate, em
+falha, no watchdog e quando o pedido nem entrega (mesmo com retry
+agendado) — desde que ainda esteja na página do inventário. Se tu
+**ativar** a aba criada durante a varredura, ela vira tua e nunca
+fecha, mesmo trocando de aba depois. Se ela navegar pra fora do
+inventário, também fica. Aba de inventário que tu já tinha aberta
+continua nunca sendo fechada; se ela ainda tiver o marcador da
+extensão (sobra de varredura anterior), é tratada como nossa e
+fecha ao fim. O log de diagnóstico registra cada limpeza
+(`inventario-limpeza`) com o resultado e o motivo.
+
