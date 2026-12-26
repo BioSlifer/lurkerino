@@ -417,16 +417,169 @@
         },
       ];
 
+      // Mensagem no chat com 3 desfechos honestos (v3.7.5):
+      // ok (vista) / incerto (clicou, não confirmou — nunca
+      // reenvia) / nao-enviado (não clicou ou recusa explícita).
+      // Antes do clique, a intenção "enviando" é gravada pelo
+      // background (chatSendIntent) e o clique só sai depois do
+      // ack; sem ack, não clica. Um clique/Enter por tentativa:
+      // clicou e o texto ficou na caixa = incerto, não outro
+      // método de digitação por cima (duplicaria se foi).
+      let filledText = null;
+      let filledAttempt = null;
+      let refillDone = false;
+      const urlLogin = () =>
+        (location.pathname.toLowerCase().split("/").filter(Boolean)[0] ||
+          null);
+      const onExpectedChannel = (login) =>
+        !login ||
+        location.pathname.toLowerCase() === "/" + login ||
+        location.pathname.toLowerCase() === "/" + login + "/chat";
+
+      const reportChatResult = (result) => {
+        try {
+          const sent = chrome.runtime.sendMessage({
+            type: "chatMessageResult",
+            login: result.login,
+            attemptId: result.attemptId || null,
+            estado: result.estado,
+            motivo: result.motivo,
+            // O mode vem do pedido (abertura/reenvio), nunca de
+            // filledText: preenchimento antigo não pode mascarar
+            // um envio de verdade como "fill".
+            mode: result.mode || "send",
+            final: result.final === true,
+          });
+          if (sent && sent.catch) sent.catch(() => {});
+        } catch {
+          // background indisponível; o sweep resolve o incerto
+        }
+      };
+
+      // Estado da caixa em relação ao NOSSO texto: "empty" |
+      // "ours" | "partial" (digitação parcial nossa) | "draft"
+      // (texto de outra pessoa — nunca apagar, nunca clicar).
+      const boxState = (input, text) => {
+        const normBox = normalizeText(inputText(input));
+        const coreBox = coreText(inputText(input));
+        const coreOurs = coreText(text);
+        const hasImg = !!input.querySelector("img");
+        if (!normBox && !hasImg) return "empty";
+        if (coreOurs) {
+          if (coreBox === coreOurs) return "ours";
+          if (coreBox && coreOurs.startsWith(coreBox)) return "partial";
+          return "draft";
+        }
+        // Texto só de emoji: na caixa ele vira imagem (sem texto).
+        if (normBox === normalizeText(text)) return "ours";
+        if (!normBox && hasImg) return "ours";
+        return "draft";
+      };
+
+      // Avisos do sistema do chat (recusa explícita): snapshot
+      // antes do clique e só aviso NOVO pós-clique conta. O
+      // classificador puro do lib.js devolve só o slug do motivo;
+      // texto cru do aviso nunca sai da página.
+      const noticeCounts = () => {
+        const counts = new Map();
+        const notices = document.querySelectorAll(
+          '[data-a-target="chat-notice"], ' +
+          '[data-a-target="chat-system-message"], ' +
+          ".chat-line__status, [role=\"alert\"]"
+        );
+        for (const el of notices) {
+          const text = normalizeText(el.textContent);
+          if (text) counts.set(text, (counts.get(text) || 0) + 1);
+        }
+        return counts;
+      };
+      const newRefusalMotivo = (before) => {
+        for (const [text, count] of noticeCounts()) {
+          if (count > (before.get(text) || 0)) {
+            const motivo = typeof classifyChatRefusal === "function"
+              ? classifyChatRefusal(text) : null;
+            if (motivo) return motivo;
+          }
+        }
+        return null;
+      };
+
+      // Confirmação tardia só-leitura do incerto: confere o chat
+      // em +15s e +30s sem digitar/clicar em nada. Apareceu =
+      // promove pra ok; não apareceu = incerto final (o
+      // background notifica honesto 1x). Se a aba navegou pra
+      // outro canal, não reporta — o sweep do background avisa.
+      const scheduleLateConfirmation = (result, text, baseline) => {
+        const check = (final) => {
+          if (!onExpectedChannel(result.login)) return;
+          if (countInChat(text) > baseline) {
+            reportChatResult({
+              ...result, estado: "ok", motivo: "confirmacao-tardia",
+            });
+          } else if (final) {
+            reportChatResult({ ...result, final: true });
+          } else {
+            setTimeout(() => check(true), 15000);
+          }
+        };
+        setTimeout(() => check(false), 15000);
+      };
+
       let chatBusy = false;
-      const sendChatMessage = async (providedText = null) => {
-        if (chatBusy) return false;
+      const sendChatMessage = async (request = null) => {
+        const req = request || {};
+        if (chatBusy) {
+          return {
+            estado: "nao-enviado", motivo: "ocupado",
+            mode: req.mode || "send",
+            attemptId: req.attemptId || null,
+            login: req.login || urlLogin(),
+            origem: req.origem || "abertura",
+          };
+        }
         chatBusy = true;
         try {
-          return await sendChatMessageInner(providedText);
+          return await sendChatMessageInner(req);
         } finally { chatBusy = false; }
       };
-      const sendChatMessageInner = async (providedText = null) => {
-        if (userAssumed) return true; // assistindo: nada de mensagem de lurk
+      const sendChatMessageInner = async (req) => {
+        let text = req.text || null;
+        let chatMode = req.mode || "send";
+        let attemptId = req.attemptId || null;
+        let login = req.login || urlLogin();
+        let origem = req.origem || (text ? "reenvio-24h" : "abertura");
+        const result = (estado, motivo) => ({
+          estado, motivo, mode: chatMode, attemptId, login, origem,
+        });
+
+        if (!text) {
+          // Pede a mensagem pendente com retentativas: se o
+          // registro ainda não chegou, espera em vez de desistir.
+          // O pedido traz text/mode/attemptId/login/origem.
+          for (let attempt = 0; attempt < 40 && !text; attempt++) {
+            try {
+              const response = await chrome.runtime.sendMessage({
+                type: "getPendingChat",
+              });
+              if (response && response.text) {
+                text = response.text;
+                chatMode = response.mode || "send";
+                attemptId = response.attemptId || null;
+                login = response.login || login;
+                origem = response.origem || "abertura";
+              }
+            } catch {
+              // background acordando; tenta de novo
+            }
+            if (!text) await new Promise((r) => setTimeout(r, 400));
+          }
+          if (!text) return result("nao-enviado", "sem-pendente");
+        }
+        if (userAssumed) return result("nao-enviado", "assumida");
+        if (!onExpectedChannel(login)) {
+          return result("nao-enviado", "navegou");
+        }
+
         let input = null;
         const started = Date.now();
         const waitMs = preload ? 35000 : 60000;
@@ -434,41 +587,49 @@
           input = findChatInput();
           if (!input) await new Promise((r) => setTimeout(r, 400));
         }
-        if (!input) return false;
-
-        let text = providedText;
-        let chatMode = "send";
-        // Pede a mensagem pendente com retentativas: se o registro
-        // ainda não chegou, espera em vez de desistir sem enviar.
-        for (let attempt = 0; attempt < 40 && !text; attempt++) {
-          try {
-            const response = await chrome.runtime.sendMessage({
-              type: "getPendingChat",
-            });
-            text = response && response.text;
-            chatMode = (response && response.mode) || "send";
-          } catch {
-            // background acordando; tenta de novo
-          }
-          if (!text) await new Promise((r) => setTimeout(r, 400));
-        }
-        if (!text) return false;
+        if (!input) return result("nao-enviado", "sem-input");
+        if (userAssumed) return result("nao-enviado", "assumida");
 
         // Respiro curto pro chat conectar antes de enviar.
         await new Promise((r) => setTimeout(r, 900));
-        const baseline = countInChat(text);
-        // Anti-poluição na mensagem inicial: se ela já está visível
-        // (ex.: aba recarregada), não repete. O reenvio de 24h é
-        // pedido explícito do dono e continua saindo.
-        if (!providedText && chatMode === "send" && baseline > 0) {
-          return true;
+        if (userAssumed) return result("nao-enviado", "assumida");
+        if (!onExpectedChannel(login)) {
+          return result("nao-enviado", "navegou");
         }
-        // Nunca apaga rascunho do usuário: caixa com outro texto = aborta.
-        const existing = normalizeText(inputText(input));
-        if (existing && existing !== normalizeText(text)) return false;
+        const baseline = countInChat(text);
+        // Anti-poluição na mensagem inicial: se ela já está
+        // visível (ex.: aba recarregada), não repete. O reenvio
+        // de 24h é pedido explícito e continua saindo (o baseline
+        // protege a conferência dele).
+        if (origem === "abertura" && chatMode === "send" &&
+            baseline > 0) {
+          return result("ok", "ja-visivel");
+        }
+        // Nunca apaga rascunho do usuário: caixa com outro texto
+        // aborta sem tocar em nada. "partial" aqui ainda é texto
+        // dele (prefixo da nossa mensagem); parcial nosso só
+        // existe depois da primeira tentativa de digitação.
+        input = findChatInput() || input;
+        if (["draft", "partial"].includes(boxState(input, text))) {
+          return result("nao-enviado", "rascunho");
+        }
 
-        for (const typeMethod of typeMethods) {
+        for (let methodIndex = 0;
+             methodIndex < typeMethods.length; methodIndex++) {
+          const typeMethod = typeMethods[methodIndex];
           input = findChatInput() || input;
+          // Re-checa assumida/rascunho antes de limpar a caixa:
+          // entre um método e outro o usuário pode ter assumido
+          // a aba ou começado a digitar.
+          if (userAssumed) return result("nao-enviado", "assumida");
+          if (!onExpectedChannel(login)) {
+            return result("nao-enviado", "navegou");
+          }
+          const stateBeforeClear = boxState(input, text);
+          if (stateBeforeClear === "draft" ||
+              (methodIndex === 0 && stateBeforeClear === "partial")) {
+            return result("nao-enviado", "rascunho");
+          }
           clearInput(input);
           typeMethod(input, text);
           await new Promise((r) => setTimeout(r, 450));
@@ -476,97 +637,174 @@
           const core = coreText(text);
           const typed = core
             ? coreText(inputText(input)) === core
-            : normalizeText(inputText(input)) === normalizeText(text) ||
-              !!input.querySelector("img");
+            : normalizeText(inputText(input)) ===
+                normalizeText(text) || !!input.querySelector("img");
+          if (!typed) continue; // não envia texto parcial/transformado
+          if (chatMode === "fill") {
+            // Só preencher: texto na caixa, envio fica com o
+            // usuário. Guarda pra conferir de novo quando a aba
+            // entrar na janela principal (a Twitch às vezes limpa
+            // a caixa na mudança).
+            if (userAssumed) return result("nao-enviado", "assumida");
+            filledText = text;
+            filledAttempt = { attemptId, login, mode: "fill" };
+            return result("nao-enviado", "preenchida");
+          }
+
+          // Re-checa assumida/rascunho antes da intenção e de
+          // novo depois do ack, imediatamente antes do clique:
+          // o ack é assíncrono e a aba pode ter sido assumida
+          // (ou o texto mexido) nesse intervalo.
+          const preClickBlock = () => {
+            if (userAssumed) return "assumida";
+            if (!onExpectedChannel(login)) return "navegou";
+            const current = findChatInput() || input;
+            if (boxState(current, text) !== "ours") return "rascunho";
+            return null;
+          };
+          let block = preClickBlock();
+          if (block) return result("nao-enviado", block);
+
+          // Intenção "enviando" gravada ANTES do envio; só clica
+          // após o ack. Sem ack (background fora, attemptId não
+          // casa, timeout) = não clica, não-enviado.
+          let ack = false;
+          try {
+            const response = await Promise.race([
+              chrome.runtime.sendMessage({
+                type: "chatSendIntent", login, attemptId, origem,
+              }),
+              new Promise((resolve) =>
+                setTimeout(() => resolve(null), 3000)),
+            ]);
+            ack = !!(response && response.ack === true);
+          } catch {
+            ack = false;
+          }
+          if (!ack) return result("nao-enviado", "sem-ack-intencao");
+          block = preClickBlock();
+          if (block) return result("nao-enviado", block);
+
+          input = findChatInput() || input;
+          const noticesBefore = noticeCounts();
           const sendButton = document.querySelector(
             '[data-a-target="chat-send-button"]'
           );
-          if (!typed) continue; // não envia texto parcial/transformado
-          if (chatMode === "fill") {
-            // Só preencher: texto na caixa, envio fica com o usuário.
-            // Guarda pra conferir de novo quando a aba entrar na janela
-            // principal (a Twitch às vezes limpa a caixa na mudança).
-            filledText = text;
-            return typed;
-          }
-          if (sendButton && !sendButton.disabled) {
-            sendButton.click();
-          } else {
-            input.dispatchEvent(
-              new KeyboardEvent("keydown", {
-                key: "Enter",
-                code: "Enter",
-                keyCode: 13,
-                bubbles: true,
-              })
-            );
+          try {
+            if (sendButton && !sendButton.disabled) {
+              sendButton.click();
+            } else {
+              input.dispatchEvent(
+                new KeyboardEvent("keydown", {
+                  key: "Enter",
+                  code: "Enter",
+                  keyCode: 13,
+                  bubbles: true,
+                })
+              );
+            }
+          } catch {
+            // O clique pode ter saído antes do erro: incerto,
+            // com confirmação tardia só-leitura.
+            const uncertain = result("incerto", "clique-erro");
+            scheduleLateConfirmation(uncertain, text, baseline);
+            return uncertain;
           }
 
-          // Confere de verdade: a mensagem apareceu no chat?
+          // Confere de verdade por 5s: apareceu no chat? A
+          // Twitch recusou explicitamente (aviso novo)? Um
+          // clique só — nada de tentar outro método por cima.
           const verifyStarted = Date.now();
           while (Date.now() - verifyStarted < 5000) {
-            if (countInChat(text) > baseline) return true;
+            if (countInChat(text) > baseline) {
+              return result("ok", "confirmada");
+            }
+            const refusal = newRefusalMotivo(noticesBefore);
+            if (refusal) return result("nao-enviado", refusal);
             await new Promise((r) => setTimeout(r, 250));
           }
-          // Não apareceu, mas o campo limpou depois do envio: a Twitch
-          // aceitou (ou barrou e avisou no chat). Não tenta de novo pra
-          // nunca mandar a mesma mensagem duplicada no canal dos outros.
-          const currentInput = findChatInput() || input;
-          if (
-            typed &&
-            !normalizeText(inputText(currentInput)) &&
-            !currentInput.querySelector("img")
-          ) {
-            return false;
+          if (countInChat(text) > baseline) {
+            return result("ok", "confirmada");
           }
-          // Não apareceu e o texto continua no campo: tenta outro jeito.
+          const refusal = newRefusalMotivo(noticesBefore);
+          if (refusal) return result("nao-enviado", refusal);
+          // Clicou e não confirmou nem recusou: incerto, tenha a
+          // caixa limpado ou o texto ficado nela. Nunca reenvia;
+          // a janela tardia (+15/+30s) só lê o chat.
+          const currentInput = findChatInput() || input;
+          const boxEmpty =
+            !normalizeText(inputText(currentInput)) &&
+            !currentInput.querySelector("img");
+          const uncertain = result("incerto",
+            boxEmpty ? "caixa-limpa-nao-vista"
+              : "texto-ficou-nao-vista");
+          scheduleLateConfirmation(uncertain, text, baseline);
+          return uncertain;
         }
-        return false;
+        return result("nao-enviado",
+          chatMode === "fill" ? "preenchimento-falhou" : "nao-digitou");
       };
 
-      let filledText = null;
-      let refillDone = false;
-      const onExpectedChannel = (login) =>
-        !login ||
-        location.pathname.toLowerCase() === "/" + login ||
-        location.pathname.toLowerCase() === "/" + login + "/chat";
       chrome.runtime.onMessage.addListener((message) => {
         if (message.type === "sendChatNow" && message.text) {
           if (!onExpectedChannel(message.login)) return;
-          sendChatMessage(message.text)
-            .catch(() => false)
-            .then((ok) => {
-              try {
-                chrome.runtime.sendMessage({
-                  type: "chatMessageResult", ok, mode: "send",
-                });
-              } catch {}
-            });
+          sendChatMessage({
+            text: message.text,
+            mode: message.mode || "send",
+            attemptId: message.attemptId || null,
+            login: message.login || urlLogin(),
+            origem: message.origem || "reenvio-24h",
+          })
+            .catch(() => ({
+              estado: "nao-enviado", motivo: "erro-interno",
+              mode: message.mode || "send",
+              attemptId: message.attemptId || null,
+              login: message.login || urlLogin(),
+              origem: message.origem || "reenvio-24h",
+            }))
+            .then(reportChatResult);
           return;
         }
         if (message.type !== "ensureChatFilled" || !filledText) return;
+        if (!filledAttempt || filledAttempt.mode !== "fill") return;
         if (!onExpectedChannel(message.login)) return;
+        // Aba assumida: a caixa é do usuário agora, não repreenche.
+        if (userAssumed) return;
         if (refillDone) return; // no máximo um repreenchimento
         const input = findChatInput();
         if (!input) return;
-        // Confere pelo miolo do texto: o emoji some do textContent da
-        // caixa e a conferência antiga achava que a mensagem sumiu,
-        // preenchendo de novo por cima e esticando a caixa.
+        // Confere pelo miolo do texto: o emoji some do textContent
+        // da caixa e a conferência antiga achava que a mensagem
+        // sumiu, preenchendo de novo por cima.
         const core = coreText(filledText);
         const present = core
           ? coreText(inputText(input)).includes(core)
-          : normalizeText(inputText(input)).length > 0;
+          : normalizeText(inputText(input)).length > 0 ||
+            !!input.querySelector("img");
         if (present) return;
-        if (normalizeText(inputText(input))) return; // rascunho do usuário
+        // Rascunho do usuário (qualquer outro conteúdo): intocado.
+        if (boxState(input, filledText) === "draft") return;
         refillDone = true;
-        // Sumiu da caixa: preenche de novo.
+        // Sumiu da caixa: preenche de novo, re-checando
+        // assumida/rascunho antes de cada limpeza. Na primeira
+        // passada a caixa tem que estar vazia (parcial aqui é
+        // rascunho dele, não nosso).
         (async () => {
-          for (const typeMethod of typeMethods) {
+          for (let methodIndex = 0;
+               methodIndex < typeMethods.length; methodIndex++) {
+            const typeMethod = typeMethods[methodIndex];
+            if (userAssumed) return;
             const current = findChatInput() || input;
+            const stateBeforeClear = boxState(current, filledText);
+            if (stateBeforeClear === "draft" ||
+                (methodIndex === 0 && stateBeforeClear !== "empty")) {
+              return;
+            }
             clearInput(current);
             typeMethod(current, filledText);
             await new Promise((r) => setTimeout(r, 500));
-            if (coreText(inputText(current)).includes(coreText(filledText))) {
+            if (coreText(inputText(current))
+                .includes(coreText(filledText))) {
               break;
             }
           }
@@ -576,17 +814,14 @@
       // Mensagem inicial: só nas abas marcadas com lurkerino_chat=1.
       if (params.get("lurkerino_chat") === "1") {
         sendChatMessage()
-          .catch(() => false)
-          .then((ok) => {
+          .catch(() => ({
+            estado: "nao-enviado", motivo: "erro-interno",
+            mode: "send", attemptId: null, login: urlLogin(),
+            origem: "abertura",
+          }))
+          .then((result) => {
             chatMessageDone = true;
-            try {
-              chrome.runtime.sendMessage({
-              type: "chatMessageResult", ok,
-              mode: filledText ? "fill" : "send",
-            });
-            } catch {
-              // background indisponível; segue o jogo
-            }
+            reportChatResult(result);
           });
       }
     }
@@ -778,6 +1013,11 @@
       let scanTimer = null;
       let bonusBusy = false;
       let dropBusy = false;
+      // Varredura de inventário desta página: {scanId, running,
+      // report}. A trava é síncrona (antes de qualquer await) e o
+      // relatório da última geração fica em cache pra reenviar se
+      // o background repetir o mesmo scanId (ack perdido).
+      let inventoryScanState = null;
       let lastBonusAttempt = 0;
       let lastDropAttempt = 0;
       const attempted = new WeakSet();
@@ -1328,8 +1568,11 @@
             seen.add(key);
             return true;
           });
-        report({
+        const message = {
           type: "inventoryReport",
+          // Ecoa o scanId da geração: o background deduplica
+          // relatório duplicado/atrasado/superado por ele.
+          scanId: meta.scanId || null,
           pending: finalPending,
           progress,
           diag: {
@@ -1342,7 +1585,9 @@
             duracaoMs: Date.now() - started,
             readyState: document.readyState, oculta: document.hidden,
           },
-        });
+        };
+        report(message);
+        return message;
       }
 
       function scan() {
@@ -1392,14 +1637,53 @@
         // segue intocado), então o refresh já varre.
         if (message.type === "tabAssumed") { refresh(); return; }
         if (message.type === "rewardsInventoryScan") {
+          // Ack síncrono com trava antes de qualquer await: o
+          // background sabe na hora se começou, se é repetição da
+          // mesma geração, se outra varredura está rodando ou se a
+          // aba não está mais no inventário. Repetir o scanId de
+          // uma geração já concluída reenvia o relatório em cache
+          // (o background deduplica); geração antiga superada
+          // nunca varre de novo.
+          const scanId = typeof message.scanId === "string"
+            ? message.scanId : null;
+          const current = inventoryScanState;
+          if (current && scanId && current.scanId === scanId) {
+            if (!current.running && current.report) {
+              report(current.report);
+            }
+            sendResponse({ status: "duplicate", scanId });
+            return;
+          }
+          if (current && scanId && current.scanId &&
+              inventoryScanSeq(scanId) != null &&
+              inventoryScanSeq(current.scanId) != null &&
+              inventoryScanSeq(scanId) <=
+                inventoryScanSeq(current.scanId)) {
+            sendResponse({ status: "duplicate", scanId });
+            return;
+          }
+          if (!isInventoryPage()) {
+            sendResponse({ status: "wrong-page", scanId });
+            return;
+          }
+          if (current && current.running) {
+            sendResponse({ status: "busy", scanId });
+            return;
+          }
+          const state = { scanId, running: true, report: null };
+          inventoryScanState = state;
+          sendResponse({ status: "started", scanId });
           (async () => {
             await loadConfig();
-            if (isInventoryPage()) {
-              await scanInventory({
-                reason: message.reason, createdTab: message.createdTab,
-              });
-            }
-          })().catch(() => {});
+            state.report = await scanInventory({
+              reason: message.reason,
+              createdTab: message.createdTab,
+              scanId,
+            });
+          })().catch(() => {
+            // Sem relatório: o watchdog do background conta a
+            // falha terminal; a trava libera pra próxima geração.
+          }).finally(() => { state.running = false; });
           return;
         }
         if (message.type === "rewardsTestSelectors") {

@@ -288,23 +288,47 @@ function formatLog(log) {
 async function refreshLogStats() {
   const response = await send({ type: "getDebugLog" });
   const log = (response && response.log) || [];
+  const bytesByKey = response && response.storageBytesByKey;
   const checks = log.filter((e) => e.type === "check");
   const avgMs = checks.length
     ? Math.round(checks.reduce((sum, e) => sum + (e.ms || 0), 0) / checks.length)
     : 0;
   const last = log[log.length - 1];
+  // Heap/abas/janelas vêm do último "check" (o último evento pode
+  // ser qualquer outro); armazenamento, dos bytes por chave sob
+  // demanda, com fallback pro último check/resumo registrado.
+  const lastCheck = checks[checks.length - 1];
+  const lastResumo = [...log].reverse()
+    .find((e) => e.type === "recompensas-resumo");
+  const kb = (bytes) =>
+    (Math.max(0, Number(bytes) || 0) / 1024)
+      .toLocaleString(undefined, { maximumFractionDigits: 1 });
+  const storageText = bytesByKey
+    ? "\n" + t("logStorage") + ": ~" + kb(bytesByKey.total) + " KB" +
+      "\n  " + t("logStorageDebug") + ": ~" + kb(bytesByKey.debugLog) +
+      " KB · " + t("logStorageHistory") + ": ~" + kb(bytesByKey.history) +
+      " KB · " + t("logStorageRewardsHistory") + ": ~" +
+      kb(bytesByKey.rewardsHistory) + " KB" +
+      "\n  " + t("logStorageRewardsState") + ": ~" +
+      kb(bytesByKey.rewardsState) + " KB · " + t("logStorageChannels") +
+      ": ~" + kb(bytesByKey.channels) + " KB · " +
+      t("logStorageOther") + ": ~" + kb(bytesByKey.outros) + " KB"
+    : lastCheck && lastCheck.armazenamentoKB != null
+      ? "\n" + t("logStorage") + ": ~" + lastCheck.armazenamentoKB + " KB"
+      : lastResumo && lastResumo.totalKB != null
+        ? "\n" + t("logStorage") + ": ~" + lastResumo.totalKB + " KB"
+        : "";
   logEls.stats.textContent =
     t("logEvents") + ": " + log.length +
     "\n" + t("logChecks") + ": " + checks.length +
     " (" + t("logAvg") + " " + avgMs + "ms)" +
-    (last && last.heapMB != null
-      ? "\n" + t("logHeap") + ": ~" + last.heapMB + " MB" : "") +
-    (last && last.armazenamentoKB != null
-      ? "\n" + t("logStorage") + ": ~" + last.armazenamentoKB + " KB" : "") +
-    (last && last.abasTotal != null
-      ? "\n" + t("logTabs") + ": " + last.abasTotal +
-        " (" + (last.abasLurk || 0) + " " + t("logLurkTabs") + ") · " +
-        (last.janelas || 0) + " " + t("logWindows") : "") +
+    (lastCheck && lastCheck.heapMB != null
+      ? "\n" + t("logHeap") + ": ~" + lastCheck.heapMB + " MB" : "") +
+    storageText +
+    (lastCheck && lastCheck.abasTotal != null
+      ? "\n" + t("logTabs") + ": " + lastCheck.abasTotal +
+        " (" + (lastCheck.abasLurk || 0) + " " + t("logLurkTabs") + ") · " +
+        (lastCheck.janelas || 0) + " " + t("logWindows") : "") +
     (last ? "\n" + t("logLast") + ": " + last.type + " " +
       t("logIn") + " " + last.at : "");
   return log;

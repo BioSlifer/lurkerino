@@ -460,3 +460,461 @@ function ignoredDropActive(entry, now = Date.now()) {
   if (!entry || typeof entry !== "object") return false;
   return entry.until == null || entry.until > now;
 }
+
+// ---------- log do scan de recompensas (v3.7.5) ----------
+// O alarme de 1 min continua varrendo, mas o log diagnóstico não
+// registra mais cada scan: só a mudança de assinatura (estado +
+// nº de abas) e um resumo (heartbeat) a cada >=15 min desde o
+// último log, só com o scan ativo. O agregador vive em
+// storage.local.debugScanState (chave pequena, fora do
+// rewardsState pra não disparar re-render do painel) e esta função
+// pura decide a emissão; o background só persiste/loga o resultado.
+//
+// prev: agregador guardado (ou null/corrompido = primeira emissão).
+// observation: { estado: "ativo"|"pausado"|"desligado", abas,
+//   scanned } — scanned só é true quando o scan ativo de fato
+//   rodou (pausado/desligado via ensureRewardsAlarms não conta
+//   como scan nem mexe em abasMin/abasMax/ultimoScanAt).
+// now injetável pra teste determinístico.
+//
+// A janela de agregação (janelaInicio/scans/transicoes/abasMin/
+// abasMax) só reinicia no resumo: transição logada no meio não
+// zera os contadores, senão o resumo nunca mostraria transições.
+// Transição e heartbeat podem coincidir no mesmo scan: emite os
+// dois (a transição primeiro), o resumo já incluindo ela.
+const REWARDS_SCAN_HEARTBEAT_MS = 15 * 60 * 1000;
+const DEBUG_SCAN_ESTADOS = ["ativo", "pausado", "desligado"];
+
+function emptyDebugScanState() {
+  return {
+    estado: null, abasUltimo: null, ultimoLogAt: null,
+    janelaInicio: null, scans: 0, transicoes: 0,
+    abasMin: null, abasMax: null, ultimoScanAt: null,
+  };
+}
+
+function decideRewardsScanLog(prev, observation, now = Date.now()) {
+  const finiteOrNull = (value) =>
+    Number.isFinite(value) ? value : null;
+  const countOrZero = (value) =>
+    Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  const base = prev && typeof prev === "object" ? prev : {};
+  // Estado válido sem ultimoLogAt é agregador corrompido/resetado:
+  // trata como primeira emissão em vez de confiar na assinatura.
+  const first = !DEBUG_SCAN_ESTADOS.includes(base.estado) ||
+    finiteOrNull(base.ultimoLogAt) == null;
+  const estado = DEBUG_SCAN_ESTADOS.includes(observation.estado)
+    ? observation.estado : "desligado";
+  const abas = countOrZero(observation.abas);
+  const scanned = observation.scanned === true;
+  const changed = !first &&
+    (base.estado !== estado || base.abasUltimo !== abas);
+  const emitTransition = first || changed;
+  const emitResumo = !first && estado === "ativo" && scanned &&
+    now - base.ultimoLogAt >= REWARDS_SCAN_HEARTBEAT_MS;
+
+  const janelaInicio = first || finiteOrNull(base.janelaInicio) == null
+    ? now : base.janelaInicio;
+  const scans = (first ? 0 : countOrZero(base.scans)) +
+    (scanned ? 1 : 0);
+  const transicoes = (first ? 0 : countOrZero(base.transicoes)) +
+    (changed ? 1 : 0);
+  let abasMin = first ? null : finiteOrNull(base.abasMin);
+  let abasMax = first ? null : finiteOrNull(base.abasMax);
+  if (scanned) {
+    abasMin = abasMin == null ? abas : Math.min(abasMin, abas);
+    abasMax = abasMax == null ? abas : Math.max(abasMax, abas);
+  }
+  const resumo = emitResumo ? {
+    estado, abasUltimo: abas, scans, transicoes, abasMin, abasMax,
+    janelaMs: Math.max(0, now - janelaInicio), motivo: "heartbeat",
+  } : null;
+  const next = {
+    estado,
+    abasUltimo: abas,
+    ultimoLogAt: emitTransition || emitResumo ? now : base.ultimoLogAt,
+    // Resumo fecha a janela: contadores/min/max recomeçam do zero
+    // (o scan que disparou o resumo já entrou nele, não no próximo).
+    janelaInicio: emitResumo ? now : janelaInicio,
+    scans: emitResumo ? 0 : scans,
+    transicoes: emitResumo ? 0 : transicoes,
+    abasMin: emitResumo ? null : abasMin,
+    abasMax: emitResumo ? null : abasMax,
+    ultimoScanAt: scanned ? now
+      : first ? null : finiteOrNull(base.ultimoScanAt),
+  };
+  return {
+    next, emitTransition, emitResumo, resumo,
+    motivo: first ? "inicial" : changed ? "transicao" : null,
+  };
+}
+
+// ---------- mensagem no chat: 3 estados (v3.7.5) ----------
+// Só modo 👀 Lurk, desligada por padrão, texto já vem escrito.
+// O envio tem TRÊS desfechos honestos, nunca um boolean:
+//   ok          — a mensagem foi vista no chat (confirmada na hora,
+//                 confirmação tardia só-leitura ou já-visível);
+//   incerto     — clicou e não deu pra confirmar nem recusar: pode
+//                 ter ido, então NUNCA reenvia (bloqueia abertura e
+//                 reenvio de 24h por 24h da tentativa);
+//   nao-enviado — não clicou (rascunho/assumida/ocupado/sem ack da
+//                 intenção...) ou a Twitch recusou explicitamente.
+// Antes do clique o content grava a intenção "enviando" via
+// chatSendIntent e só clica depois do ack do background: se a aba/
+// extensão morrer no meio, o sweep da checagem promove
+// enviando/incerto velho pra incerto e notifica 1x, em vez de a
+// próxima abertura mandar a mensagem de novo por cima.
+// O registro por login vive em storage.local.chatSendState
+// {attemptId, estado, motivo, origem, tabId, at, notificadoEm};
+// "aguardando" é o attemptId emitido (enfileirado/reenvio) ainda
+// sem intenção — é contra ele que intenção/resultado validam.
+// Estas funções são puras: o background só persiste/notifica e o
+// content só lê o DOM (classificador de recusa sem texto cru).
+const CHAT_SEND_BLOCK_MS = 24 * 60 * 60 * 1000; // incerto bloqueia 24h
+const CHAT_SEND_AGUARDANDO_MS = 10 * 60 * 1000; // attempt emitido expira
+const CHAT_SEND_SWEEP_MS = 2 * 60 * 1000; // enviando/incerto sem desfecho
+const CHAT_SEND_PRUNE_MS = 48 * 60 * 60 * 1000; // poda por idade
+const CHAT_SEND_ESTADOS = [
+  "aguardando", "enviando", "ok", "incerto", "nao-enviado",
+];
+// Não-enviado que NÃO notifica: escolha/estado do usuário ou da aba,
+// não falha da mensagem. Fill também nunca notifica (só loga).
+const CHAT_SEND_SILENT_MOTIVOS = [
+  "assumida", "rascunho", "ocupado", "navegou", "sem-content",
+  "preenchida", "preenchimento-falhou",
+];
+
+function sanitizeChatMotivo(motivo) {
+  const clean = String(motivo || "").trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{0,39}$/.test(clean) ? clean : "desconhecido";
+}
+
+function validChatSendEntry(entry) {
+  return !!entry && typeof entry === "object" &&
+    typeof entry.attemptId === "string" && entry.attemptId.length > 0 &&
+    entry.attemptId.length <= 80 &&
+    CHAT_SEND_ESTADOS.includes(entry.estado) &&
+    Number.isFinite(entry.at);
+}
+
+// Tentativa nova (abertura ou reenvio) está bloqueada por esta
+// entrada? Incerto/enviando bloqueiam 24h da tentativa (nunca
+// duplicar); aguardando fresco bloqueia enquanto o pedido emitido
+// ainda pode ser executado. Ok/não-enviado não bloqueiam aqui (o
+// ok tem a supressão própria de 24h do relógio lastChatMessageAt).
+function chatSendBlocks(entry, now = Date.now()) {
+  if (!validChatSendEntry(entry)) return false;
+  if (entry.estado === "aguardando") {
+    return now - entry.at < CHAT_SEND_AGUARDANDO_MS;
+  }
+  if (entry.estado === "enviando" || entry.estado === "incerto") {
+    return now - entry.at < CHAT_SEND_BLOCK_MS;
+  }
+  return false;
+}
+
+// Poda por idade: aguardando expira rápido (pedido nunca executado
+// não pode bloquear pra sempre); o resto sai depois de 48h — o
+// incerto já parou de bloquear às 24h e a confirmação tardia que
+// importa acontece em segundos/minutos, não dias.
+function chatSendExpired(entry, now = Date.now()) {
+  if (!validChatSendEntry(entry)) return true;
+  const limit = entry.estado === "aguardando"
+    ? CHAT_SEND_AGUARDANDO_MS : CHAT_SEND_PRUNE_MS;
+  return now - entry.at >= limit;
+}
+
+// Intenção "enviando" antes do clique. Só aceita do attemptId
+// emitido e ainda aguardando; repetir a mesma intenção é ack de
+// novo sem refrescar o relógio do sweep (vale a primeira).
+function decideChatSendIntent(prev, attemptId, now = Date.now(), tabId = null) {
+  if (!validChatSendEntry(prev) || prev.attemptId !== attemptId) {
+    return { ack: false, next: prev || null };
+  }
+  if (prev.estado === "enviando") return { ack: true, next: prev };
+  if (prev.estado !== "aguardando") return { ack: false, next: prev };
+  return {
+    ack: true,
+    next: {
+      ...prev,
+      estado: "enviando",
+      motivo: "aguardando-resultado",
+      tabId: tabId != null ? tabId : prev.tabId,
+      at: now,
+      notificadoEm: null,
+    },
+  };
+}
+
+// Resultado do content -> transição aceita ou ignorada. Valida o
+// attemptId contra o registro (o login é validado pelo background
+// contra a URL do remetente). Transições proibidas protegem o
+// incerto: nada rebaixa incerto pra não-enviado (só confirmação
+// tardia promove pra ok) e desfecho terminal não é sobrescrito
+// por resultado velho/conflitante da mesma tentativa.
+// Devolve também o que o background deve fazer: notify
+// (null|"failed"|"refused"|"uncertain"), updateClock (relógio de
+// 24h do reenvio) e markFailed (lastChatMessageOk=false).
+function decideChatSendResult(prev, result, now = Date.now()) {
+  const reject = { accept: false, next: prev || null, notify: null,
+    updateClock: false, markFailed: false };
+  if (!validChatSendEntry(prev) || !result ||
+      prev.attemptId !== result.attemptId) return reject;
+  const estado = result.estado;
+  const motivo = sanitizeChatMotivo(result.motivo);
+  const mode = result.mode === "fill" ? "fill" : "send";
+  const next = { ...prev, estado, motivo };
+  if (result.tabId != null) next.tabId = result.tabId;
+
+  // Fill: só preencher, envio é do usuário. Loga, nunca notifica,
+  // nunca mexe no relógio nem marca falha — e nunca passou pela
+  // intenção (não clicou em enviar).
+  if (mode === "fill") {
+    if (prev.estado !== "aguardando" || estado !== "nao-enviado") {
+      return reject;
+    }
+    return { accept: true, next, notify: null,
+      updateClock: false, markFailed: false };
+  }
+
+  if (estado === "ok") {
+    if (!["aguardando", "enviando", "incerto"].includes(prev.estado)) {
+      return reject;
+    }
+    // Já-visível não atualiza o relógio de 24h (a mensagem vista
+    // pode ser de outra pessoa ou de um envio antigo), salvo quando
+    // casa com o attemptId que estava incerto: aí é a confirmação
+    // de que AQUELA tentativa foi mesmo.
+    const updateClock =
+      motivo !== "ja-visivel" || prev.estado === "incerto";
+    return { accept: true, next, notify: null,
+      updateClock, markFailed: false };
+  }
+
+  if (estado === "incerto") {
+    if (!["aguardando", "enviando", "incerto"].includes(prev.estado)) {
+      return reject;
+    }
+    // A notificação do incerto fica segurada até o fim da janela
+    // tardia (+15/+30s só-leitura): só o resultado final notifica,
+    // e uma vez só (notificadoEm). Sem final, o sweep notifica.
+    const notify = result.final === true && !prev.notificadoEm
+      ? "uncertain" : null;
+    if (notify) next.notificadoEm = now;
+    return { accept: true, next, notify,
+      updateClock: false, markFailed: false };
+  }
+
+  if (estado === "nao-enviado") {
+    // De incerto nunca volta pra não-enviado; terminal também não.
+    if (!["aguardando", "enviando"].includes(prev.estado)) return reject;
+    const silent = CHAT_SEND_SILENT_MOTIVOS.includes(motivo);
+    const notify = silent ? null
+      : motivo.startsWith("recusa-") ? "refused" : "failed";
+    if (notify) next.notificadoEm = now;
+    return { accept: true, next, notify,
+      updateClock: false, markFailed: !silent };
+  }
+
+  return reject;
+}
+
+// Sweep da checagem: poda o velho e promove enviando/incerto sem
+// notificação há >2min pra incerto notificando 1x (a janela tardia
+// é de 30s; se em 2min ninguém confirmou nem finalizou, o honesto
+// é avisar que pode ter ido e que não vai reenviar).
+function decideChatSendSweep(entry, now = Date.now()) {
+  if (chatSendExpired(entry, now)) return { action: "prune", next: null };
+  if ((entry.estado === "enviando" || entry.estado === "incerto") &&
+      !entry.notificadoEm && now - entry.at > CHAT_SEND_SWEEP_MS) {
+    return {
+      action: "notify-uncertain",
+      next: {
+        ...entry,
+        estado: "incerto",
+        motivo: entry.motivo === "aguardando-resultado" || !entry.motivo
+          ? "sem-resultado" : sanitizeChatMotivo(entry.motivo),
+        notificadoEm: now,
+      },
+    };
+  }
+  return { action: "keep", next: entry };
+}
+
+// Recusa explícita da Twitch num aviso novo pós-clique (PT/EN/ES).
+// Classificador puro: devolve só o slug do motivo, nunca o texto
+// cru do aviso (não vai pra log nem pra notificação). Sem casamento
+// claro devolve null — aviso desconhecido não vira "não-enviado",
+// o desfecho cai pra incerto (seguro contra duplicar).
+function classifyChatRefusal(text) {
+  const value = String(text || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/\s+/g, " ").trim();
+  if (!value) return null;
+  const rules = [
+    ["recusa-modo-lento",
+      /(slow mode|modo lento|modo lento esta|slowmode)/],
+    ["recusa-seguidores",
+      /(followers.only|followers only|so (para )?seguidores|apenas seguidores|somente seguidores|solo seguidores|must be following|precisa seguir|voce precisa seguir|debes seguir|tienes que seguir|following for|seguindo (o canal )?ha|siguiendo (el canal )?desde)/],
+    ["recusa-inscritos",
+      /(subscribers.only|subscribers only|subs only|so (para )?(inscritos|assinantes)|apenas (inscritos|assinantes)|solo (suscriptores|abonados)|must be subscribed|precisa ser (inscrito|assinante))/],
+    ["recusa-login",
+      /(log in to chat|login to chat|must be logged in|faca login|fazer login|inicie sessao|inicia sesion|iniciar sesion|session expired|sessao expirada|sesion expirada)/],
+    ["recusa-banido",
+      /(you are banned|you have been banned|voce foi banido|foste banido|has sido baneado|estas baneado|you are timed out|you have been timed out|voce esta de timeout|estas en timeout|suspended from chat|suspenso do chat|suspendido del chat)/],
+    ["recusa-verificacao",
+      /(verified (email|phone|account)|email verificado|telefone verificado|correo verificado|telefono verificado|verify your (email|phone|account)|verifique seu (email|telefone)|verifica tu (correo|telefono))/],
+    ["recusa-duplicada",
+      /(identical to (the |your )?previous|mensagem (duplicada|identica)|mensaje (duplicado|identico)|duplicate message|same message (twice|again))/],
+    ["recusa-generica",
+      /(message (was )?not sent|message failed to send|could not send|couldn't send|mensagem nao (foi )?enviada|nao foi possivel enviar|mensaje no enviado|no se pudo enviar|your message was (blocked|rejected)|mensagem (bloqueada|rejeitada)|mensaje (bloqueado|rechazado)|not allowed to (chat|send)|nao (pode|consegue) (enviar|falar) no chat|no puedes (enviar|chatear))/],
+  ];
+  for (const [motivo, pattern] of rules) {
+    if (pattern.test(value)) return motivo;
+  }
+  return null;
+}
+
+// ---------- inventário não-entregue (v3.7.5) ----------
+// A varredura do inventário pode não chegar ao content (aba ainda
+// carregando, aba sumiu, contexto invalidado) ou chegar e nunca
+// reportar. Antes: loop cego de 90s com catch vazio, notificação
+// imediata (throttle só em memória) e limpeza por setTimeout do
+// service worker (morria com ele). Agora cada varredura tem
+// scanId idempotente (geração sequencial no próprio id), estado
+// persistido em rewardsState.inventoryScan e episódio de falha em
+// rewardsState.inventoryFailure; retry (~10 min), prazo de
+// notificação (~2h sem sucesso) e watchdog/limpeza (~4 min, o
+// pior caso legítimo passa de 2 min) são alarmes singleton do
+// background, validados contra esse estado. Estas funções puras
+// classificam o erro (sem texto cru no log) e decidem o episódio;
+// o background só persiste, agenda alarme, notifica e limpa a aba.
+const INVENTORY_SEND_LOOP_MS = 90 * 1000; // teto tentando entregar
+const INVENTORY_SEND_RETRY_MS = 2 * 1000; // respiro entre entregas
+const INVENTORY_RETRY_MS = 10 * 60 * 1000; // retry único da 1ª falha
+const INVENTORY_NOTIFY_AFTER_MS = 2 * 60 * 60 * 1000; // sem sucesso
+const INVENTORY_WATCHDOG_MS = 4 * 60 * 1000; // sem relatório/limpeza
+const INVENTORY_FAILURE_KINDS = [
+  "sem-receptor", "aba-sumiu", "contexto-invalidado", "outro",
+  "pagina-errada", "ocupado", "sem-relatorio", "nao-entregue",
+];
+
+// scanId: "inv-<geração>-<aleatório>". A geração ordena relatório
+// atrasado/duplicado/superado sem relógio; o aleatório evita
+// colisão se o estado for resetado.
+function validInventoryScanId(scanId) {
+  return typeof scanId === "string" &&
+    /^inv-\d{1,12}-[a-z0-9]{4,16}$/.test(scanId);
+}
+function inventoryScanSeq(scanId) {
+  if (!validInventoryScanId(scanId)) return null;
+  return Number(scanId.split("-")[1]);
+}
+
+// URL da página de inventário? (query/fragmento não importam; o
+// marcador lurkerino_ext=inventory é checado à parte, na limpeza).
+function isInventoryTabUrl(url) {
+  try {
+    return new URL(url).pathname.replace(/\/$/, "") ===
+      "/drops/inventory";
+  } catch { return false; }
+}
+function hasInventoryTabMarker(url) {
+  try {
+    return new URL(url).searchParams.get("lurkerino_ext") ===
+      "inventory";
+  } catch { return false; }
+}
+
+// Erro de entrega -> slug pro log/episódio. Nunca devolve o texto
+// cru (pode trazer id de aba etc.). "sem-receptor" é o único
+// claramente transitório (content ainda carregando); aba-sumiu e
+// contexto-invalidado não adianta repetir no loop.
+function classifyInventorySendError(error) {
+  const text = String((error && error.message) || error || "")
+    .toLowerCase();
+  if (/receiving end does not exist|could not establish connection/.test(text)) {
+    return "sem-receptor";
+  }
+  if (/no tab with id|invalid tab|tab (was )?closed|no window with id/.test(text)) {
+    return "aba-sumiu";
+  }
+  if (/extension context invalidated|context invalidated/.test(text)) {
+    return "contexto-invalidado";
+  }
+  return "outro";
+}
+
+function validInventoryFailure(failure) {
+  return !!failure && typeof failure === "object" &&
+    Number.isFinite(failure.count) && failure.count >= 1 &&
+    Number.isFinite(failure.firstAt);
+}
+
+// Falha terminal -> próximo episódio + o que fazer. Regras:
+// - toda falha conta e é logada pelo background (a 1ª também);
+// - manual notifica já (sem throttle de memória);
+// - automática: 1ª sem notificação e com retry único em ~10 min;
+//   2ª notifica 1x e não ganha retry dedicado novo (a varredura
+//   regular de 45 min continua sendo o backoff);
+// - prazo independente: notifyAt = último sucesso + 2h (ou 1ª
+//   falha + 2h se nunca houve sucesso registrado); vencido sem
+//   sucesso, notifica 1x por episódio (notifiedAt trava);
+// - desligado/pausado no desfecho: conta, mas não agenda retry
+//   nem notifica (a limpeza da aba continua, fora daqui).
+// Sucesso não passa por aqui: o background zera o episódio.
+function decideInventoryFailure(prev, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const reason = typeof options.reason === "string"
+    ? options.reason : "alarm";
+  const kind = INVENTORY_FAILURE_KINDS.includes(options.kind)
+    ? options.kind : "outro";
+  const enabled = options.enabled !== false;
+  const base = validInventoryFailure(prev) ? prev : null;
+  const count = (base ? Math.floor(base.count) : 0) + 1;
+  const firstAt = base ? base.firstAt : now;
+  const notifiedAt = base && Number.isFinite(base.notifiedAt)
+    ? base.notifiedAt : null;
+  let notifyAt = base && Number.isFinite(base.notifyAt)
+    ? base.notifyAt : null;
+  if (notifyAt == null && enabled) {
+    const lastSuccessAt = Number.isFinite(options.lastSuccessAt)
+      ? options.lastSuccessAt : null;
+    notifyAt = (lastSuccessAt != null ? lastSuccessAt : firstAt) +
+      INVENTORY_NOTIFY_AFTER_MS;
+  }
+  if (!enabled) notifyAt = null;
+  const retryAt = enabled && count === 1
+    ? now + INVENTORY_RETRY_MS : null;
+  let notify = false;
+  let notifyMotivo = null;
+  if (enabled) {
+    if (reason === "manual") {
+      notify = true;
+      notifyMotivo = "manual";
+    } else if (!notifiedAt && count >= 2) {
+      notify = true;
+      notifyMotivo = "segunda-falha";
+    } else if (!notifiedAt && notifyAt != null && notifyAt <= now) {
+      notify = true;
+      notifyMotivo = "prazo-sem-sucesso";
+    }
+  }
+  const next = {
+    count,
+    firstAt,
+    lastAt: now,
+    lastKind: kind,
+    retryAt,
+    notifyAt,
+    notifiedAt: notify ? now : notifiedAt,
+  };
+  return {
+    next,
+    notify,
+    notifyMotivo,
+    scheduleRetry: retryAt != null,
+    scheduleNotify: enabled && !next.notifiedAt && notifyAt != null &&
+      notifyAt > now,
+  };
+}

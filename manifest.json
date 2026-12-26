@@ -47,7 +47,7 @@
     "notifications",
     "contextMenus"
   ],
-  "version": "3.7.4",
+  "version": "3.7.5",
   "default_locale": "pt_BR",
   "commands": {
     "check-now": {

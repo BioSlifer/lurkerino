@@ -333,6 +333,122 @@ function updateStorageObject(key, mutator) {
   return storageObjectQueue;
 }
 
+// ---------- agregador do log de scan + bytes por chave (v3.7.5) ----------
+// debugScanState é chave própria e pequena: NÃO vai no
+// rewardsState (watchStorage re-renderizaria o painel a cada scan)
+// e só é atualizada com o diagnóstico ligado. A decisão de logar
+// (transição/resumo) é a função pura decideRewardsScanLog do
+// lib.js; aqui só persiste o agregador e emite as linhas.
+
+async function resetDebugScanState(enabled = diagnosticCache) {
+  if (!enabled) return;
+  await updateStorageObject("debugScanState", (obj) => {
+    for (const key of Object.keys(obj)) delete obj[key];
+    Object.assign(obj, emptyDebugScanState());
+  }).catch(() => {});
+}
+
+// Bytes por chave sob demanda (painel + resumo do heartbeat): uma
+// chamada getBytesInUse por chave principal + total. Sem
+// getBytesInUse (ou com falha), estima pelo JSON guardado.
+// outros = total - soma das principais (nunca negativo).
+const STORAGE_BYTES_KEYS = [
+  "debugLog", "history", "rewardsHistory", "rewardsState", "channels",
+];
+async function storageBytesByKey() {
+  const area = chrome.storage.local;
+  const byKey = {};
+  let total = null;
+  if (area.getBytesInUse) {
+    const results = await Promise.all([
+      area.getBytesInUse(null).catch(() => null),
+      ...STORAGE_BYTES_KEYS.map((key) =>
+        area.getBytesInUse(key).catch(() => null)),
+    ]);
+    total = Number.isFinite(results[0]) ? results[0] : null;
+    STORAGE_BYTES_KEYS.forEach((key, i) => {
+      if (Number.isFinite(results[i + 1])) byKey[key] = results[i + 1];
+    });
+  }
+  const missing = STORAGE_BYTES_KEYS.filter((key) => byKey[key] == null);
+  if (missing.length || total == null) {
+    try {
+      const stored = await area.get(total == null ? null : missing);
+      const estimate = (key) => stored[key] === undefined ? 0
+        : key.length + JSON.stringify(stored[key]).length;
+      for (const key of missing) byKey[key] = estimate(key);
+      if (total == null) {
+        total = Object.keys(stored)
+          .reduce((sum, key) => sum + estimate(key), 0);
+      }
+    } catch {
+      for (const key of missing) byKey[key] = 0;
+      if (total == null) {
+        total = STORAGE_BYTES_KEYS
+          .reduce((sum, key) => sum + (byKey[key] || 0), 0);
+      }
+    }
+  }
+  const mainSum = STORAGE_BYTES_KEYS
+    .reduce((sum, key) => sum + (byKey[key] || 0), 0);
+  // Fallback estimado pode subestimar o total: nunca mostrar
+  // total menor que a soma das chaves principais.
+  const totalFinal = Math.max(total, mainSum);
+  return {
+    ...Object.fromEntries(
+      STORAGE_BYTES_KEYS.map((key) => [key, Math.round(byKey[key] || 0)])),
+    outros: Math.max(0, Math.round(totalFinal - mainSum)),
+    total: Math.round(totalFinal),
+  };
+}
+
+// Campos escalares de KB (1 casa) pro resumo do heartbeat.
+function storageKbFields(bytesByKey) {
+  const kb = (bytes) => Math.round((bytes || 0) / 102.4) / 10;
+  return {
+    debugLogKB: kb(bytesByKey.debugLog),
+    historyKB: kb(bytesByKey.history),
+    rewardsHistoryKB: kb(bytesByKey.rewardsHistory),
+    rewardsStateKB: kb(bytesByKey.rewardsState),
+    channelsKB: kb(bytesByKey.channels),
+    totalKB: kb(bytesByKey.total),
+  };
+}
+
+// Registra uma observação do scan de recompensas no agregador e
+// loga só o que a decisão pura mandar: recompensas-scan na
+// mudança de assinatura (estado+abas) e recompensas-resumo no
+// heartbeat de 15 min (só ativo). Sem diagnóstico, não toca em
+// nada — nem no agregador.
+async function noteRewardsScanState(estado, abas, scanned) {
+  if (!diagnosticCache) return null;
+  let decision = null;
+  try {
+    await updateStorageObject("debugScanState", (obj) => {
+      decision = decideRewardsScanLog(
+        obj, { estado, abas, scanned }, Date.now());
+      for (const key of Object.keys(obj)) delete obj[key];
+      Object.assign(obj, decision.next);
+    });
+  } catch {
+    return null;
+  }
+  if (!decision) return null;
+  if (decision.emitTransition) {
+    logEvent("recompensas-scan", {
+      abas: decision.next.abasUltimo, estado, motivo: decision.motivo,
+    });
+  }
+  if (decision.emitResumo) {
+    const bytesByKey = await storageBytesByKey()
+      .catch(() => ({ total: 0 }));
+    logEvent("recompensas-resumo", {
+      ...decision.resumo, ...storageKbFields(bytesByKey),
+    });
+  }
+  return decision;
+}
+
 async function saveSettings(settings) {
   const clean = {};
   for (const key of Object.keys(DEFAULT_SETTINGS)) clean[key] = settings[key];
@@ -587,7 +703,14 @@ function chatMessageFor(channel, settings) {
 async function queueChatMessage(tabId, channel, settings) {
   const text = chatMessageFor(channel, settings);
   if (!text) return false;
-  await queueChatText(tabId, channel.login, text, settings.chatMessageMode);
+  // attemptId emitido pelo background: intenção e resultado só
+  // valem casando com ele. Bloqueado (incerto/enviando/aguardando
+  // fresco) = nem enfileira, pra nunca duplicar a mensagem.
+  const attemptId = await registerChatAttempt(
+    channel.login, tabId, "abertura");
+  if (!attemptId) return false;
+  await queueChatText(tabId, channel.login, text, settings.chatMessageMode,
+    { attemptId, origem: "abertura" });
   return true;
 }
 
@@ -601,6 +724,130 @@ async function queueChatText(tabId, login, text, mode, extra = {}) {
       ...extra,
     };
   });
+}
+
+// ---------- mensagem no chat: estado por login (v3.7.5) ----------
+// chatSendState (storage.local, via updateStorageObject):
+// { [login]: { attemptId, estado, motivo, origem, tabId, at,
+// notificadoEm } }. Estados e transições são as funções puras do
+// lib.js (decideChatSendIntent/Result/Sweep); aqui só persiste,
+// valida remetente e notifica com honestidade:
+// ok = vista; incerto = clicou e não confirmou (nunca reenvia,
+// bloqueia 24h); nao-enviado = não clicou ou recusa explícita.
+function newChatAttemptId() {
+  return "chat-" + Date.now().toString(36) + "-" +
+    Math.random().toString(36).slice(2, 10);
+}
+
+function pruneChatSendState(state, now = Date.now()) {
+  for (const [login, entry] of Object.entries(state)) {
+    if (chatSendExpired(entry, now)) delete state[login];
+  }
+}
+
+async function chatSendEntry(login) {
+  const stored = await chrome.storage.local.get("chatSendState");
+  const state = stored.chatSendState || {};
+  return state[login] || null;
+}
+
+// Emite uma tentativa nova ("aguardando"). Devolve o attemptId ou
+// null se a entrada atual bloqueia (incerto/enviando por 24h ou
+// aguardando fresco) — a checagem é refeita dentro da fila serial
+// pra duas aberturas concorrentes não emitirem duas tentativas.
+async function registerChatAttempt(login, tabId, origem) {
+  const attemptId = newChatAttemptId();
+  const now = Date.now();
+  const registered = await updateStorageObject(
+    "chatSendState", (state) => {
+      pruneChatSendState(state, now);
+      if (chatSendBlocks(state[login], now)) return false;
+      state[login] = {
+        attemptId,
+        estado: "aguardando",
+        motivo: "aguardando-pedido",
+        origem,
+        tabId: tabId != null ? tabId : null,
+        at: now,
+        notificadoEm: null,
+      };
+      return true;
+    });
+  return registered ? attemptId : null;
+}
+
+function notifyChatOutcome(kind, channel, login) {
+  const name = channel ? displayNameOf(channel) : login;
+  const iconUrl = channel && isTwitchCdnUrl(channel.avatarUrl)
+    ? channel.avatarUrl : "icons/icon128.png";
+  const texts = {
+    failed: {
+      id: "lurkerino-chat-failed-" + login,
+      title: t("chatFailedTitle", { name }),
+      message: t("chatFailedBody"),
+    },
+    refused: {
+      id: "lurkerino-chat-refused-" + login,
+      title: t("chatRefusedTitle", { name }),
+      message: t("chatRefusedBody"),
+    },
+    uncertain: {
+      id: "lurkerino-chat-uncertain-" + login,
+      title: t("chatUncertainTitle", { name }),
+      message: t("chatUncertainBody"),
+    },
+  }[kind];
+  if (!texts) return;
+  safeNotify(texts.id, {
+    type: "basic",
+    iconUrl,
+    title: texts.title,
+    message: texts.message,
+  }, { login });
+}
+
+// Sweep na checagem: poda por idade e promove enviando/incerto
+// sem notificação há >2min pra incerto notificando 1x. Roda mesmo
+// com o monitoramento pausado: a tentativa já aconteceu e o aviso
+// honesto não pode ficar preso atrás do pause.
+async function sweepChatSendState(settings, channels) {
+  const now = Date.now();
+  const toNotify = [];
+  await updateStorageObject("chatSendState", (state) => {
+    for (const [login, entry] of Object.entries(state)) {
+      const decision = decideChatSendSweep(entry, now);
+      if (decision.action === "prune") {
+        delete state[login];
+      } else if (decision.action === "notify-uncertain") {
+        state[login] = decision.next;
+        toNotify.push({ login, motivo: decision.next.motivo });
+      }
+    }
+  });
+  for (const item of toNotify) {
+    logEvent("mensagem-chat", {
+      canal: item.login, estado: "incerto", motivo: item.motivo,
+      origem: "sweep", ok: false,
+    });
+    if (settings && settings.notifications) {
+      notifyChatOutcome("uncertain",
+        channels.find((c) => c.login === item.login), item.login);
+    }
+  }
+  return toNotify;
+}
+
+// Login do canal pela URL do remetente (/canal ou /canal/chat):
+// resultado/intenção só valem se o login da mensagem casar com ele
+// E o attemptId casar com o registro emitido pra esse login.
+function loginFromSenderUrl(url) {
+  try {
+    const parts = new URL(url).pathname.toLowerCase()
+      .split("/").filter(Boolean);
+    if (parts.length === 1) return parts[0];
+    if (parts.length === 2 && parts[1] === "chat") return parts[0];
+  } catch {}
+  return null;
 }
 
 async function findChannelTab(login, excludeTabId = null) {
@@ -871,10 +1118,18 @@ function registerOpenResult(channel, result, manual = false) {
 // frente. Muta o objeto channel; quem chama salva.
 async function attemptOpen(channel, settings, channels, { manual = false } = {}) {
   const effectiveMode = channel.mode === "notify" ? "lurk" : channel.mode;
+  // Mensagem só no 👀 Lurk automático (nunca manual/principal).
+  // Incerto/enviando bloqueiam a abertura por 24h da tentativa:
+  // pode ter ido, então não manda de novo por cima.
+  const chatBlocked = !manual && channel.mode === "lurk" &&
+    chatMessageFor(channel, settings)
+    ? chatSendBlocks(await chatSendEntry(channel.login), Date.now())
+    : false;
   const wantsChat =
     !manual &&
     channel.mode === "lurk" &&
     !!chatMessageFor(channel, settings) &&
+    !chatBlocked &&
     !(
       settings.chatMessageMode === "send" &&
       channel.lastChatMessageOk &&
@@ -1335,6 +1590,8 @@ async function checkLiveInner() {
       }
     }
   });
+  // Mensagem no chat: poda + incerto sem desfecho notifica 1x.
+  await sweepChatSendState(settings, channels).catch(() => {});
   if (!settings.enabled) {
     await setBadge(settings, channels);
     return publicState(data);
@@ -1488,12 +1745,37 @@ async function checkLiveInner() {
       ) {
         const text = chatMessageFor(channel, settings);
         if (text) {
+          // Incerto/enviando bloqueiam o reenvio por 24h da
+          // tentativa (nunca duplicar); registerChatAttempt
+          // devolve null nesse caso e nada é despachado.
+          const attemptId = await registerChatAttempt(
+            channel.login, channel.tabId, "reenvio-24h");
+          if (!attemptId) continue;
           channel.lastChatResendAttemptAt = Date.now();
+          const tabId = channel.tabId;
+          const login = channel.login;
           chrome.tabs
-            .sendMessage(channel.tabId, {
-              type: "sendChatNow", text, login: channel.login,
+            .sendMessage(tabId, {
+              type: "sendChatNow", text, login, attemptId,
+              mode: "send", origem: "reenvio-24h",
             })
-            .catch(() => {});
+            .catch(async () => {
+              // Content inalcançável: não clicou, não-enviado
+              // silencioso (o próximo reenvio é em 30min).
+              await updateStorageObject("chatSendState", (state) => {
+                const decision = decideChatSendResult(
+                  state[login],
+                  { attemptId, estado: "nao-enviado",
+                    motivo: "sem-content", mode: "send", tabId },
+                  Date.now());
+                if (decision.accept) state[login] = decision.next;
+              }).catch(() => {});
+              logEvent("mensagem-chat", {
+                canal: login, estado: "nao-enviado",
+                motivo: "sem-content", origem: "reenvio-24h",
+                ok: false,
+              });
+            });
         }
       }
     }
@@ -1692,8 +1974,18 @@ async function ensureAlarm(settings) {
 
 const REWARDS_SCAN_ALARM = "lurkerino-rewards-scan";
 const REWARDS_INVENTORY_ALARM = "lurkerino-rewards-inventory";
+// v3.7.5 (inventário não-entregue): alarmes singleton validados
+// contra rewardsState.inventoryScan/inventoryFailure. Retry e
+// prazo de notificação são cancelados ao desligar/pausar; o
+// watchdog (sem-relatório + limpeza da aba criada) continua.
+const INVENTORY_RETRY_ALARM = "lurkerino-inventory-retry";
+const INVENTORY_NOTIFY_ALARM = "lurkerino-inventory-notify";
+const INVENTORY_WATCHDOG_ALARM = "lurkerino-inventory-watchdog";
 let rewardsQueue = Promise.resolve();
-let inventoryScanRunning = false;
+// Trava síncrona de entrada do runInventoryScan (duas chamadas no
+// mesmo tick); depois do ack, quem guarda a reentrância é o
+// inventoryScan persistido (sobrevive ao service worker dormir).
+let inventoryScanClaim = false;
 const rewardNotifyAt = {}; // agrupamento de notificações por tipo
 
 function keepTabAwake(tabId) {
@@ -1889,6 +2181,15 @@ async function ensureRewardsAlarms(settings) {
   } else if (!anyLive && scan) {
     await chrome.alarms.clear(REWARDS_SCAN_ALARM);
   }
+  // v3.7.5: transição pra pausado/desligado loga aqui (cobre
+  // salvar config, importar e exceção por canal) porque sem
+  // alarme não há scan pra observar; o agregador deduplica se o
+  // scan também observar. Ativo não loga aqui: o próximo scan
+  // (<=1 min) loga já com o nº de abas.
+  if (!anyLive) {
+    await noteRewardsScanState(
+      settings.rewardsPaused ? "pausado" : "desligado", 0, false);
+  }
   const invOn = !settings.rewardsPaused && settings.claimDropsInventory;
   const inv = await chrome.alarms.get(REWARDS_INVENTORY_ALARM);
   if (invOn && !inv) {
@@ -1898,6 +2199,11 @@ async function ensureRewardsAlarms(settings) {
   } else if (!invOn && inv) {
     await chrome.alarms.clear(REWARDS_INVENTORY_ALARM);
   }
+  // Retry/prazo/watchdog do inventário: o ensure nunca apaga o
+  // watchdog e só cancela retry/prazo ao desligar/pausar; ligado,
+  // ele apenas religa alarme que faltar pro estado persistido
+  // (restart do navegador/service worker).
+  await reconcileInventoryAlarms(settings);
 }
 
 // Rede de segurança contra timer estrangulado em aba oculta: o SW
@@ -1906,9 +2212,17 @@ async function ensureRewardsAlarms(settings) {
 // pra aba cujo canal está com recompensa ligada (global/exceção).
 async function rewardsScanTabs() {
   const data = await getData();
-  if (data.settings.rewardsPaused) return;
-  if (!data.settings.claimBonus && !data.settings.claimDrops &&
-      !data.channels.some((c) => c.rewards === "on")) return;
+  if (data.settings.rewardsPaused ||
+      (!data.settings.claimBonus && !data.settings.claimDrops &&
+       !data.channels.some((c) => c.rewards === "on"))) {
+    // Sem alarme esse caminho é só corrida (alarme já disparado
+    // quando pausou/desligou) ou canal "on" removido da lista:
+    // observa o estado pro log, sem varrer aba nenhuma. A
+    // deduplicação com o ensureRewardsAlarms é do agregador.
+    await noteRewardsScanState(
+      data.settings.rewardsPaused ? "pausado" : "desligado", 0, false);
+    return;
+  }
   const tabs = await chrome.tabs.query({
     url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
   }).catch(() => []);
@@ -1924,39 +2238,433 @@ async function rewardsScanTabs() {
     chrome.tabs.sendMessage(tab.id, { type: "rewardsScan" })
       .catch(() => {});
   }
-  if (sent) logEvent("recompensas-scan", { abas: sent });
+  // v3.7.5: ativo mesmo com 0 abas; log só na mudança de
+  // assinatura + resumo de 15 min (decideRewardsScanLog).
+  await noteRewardsScanState("ativo", sent, true);
 }
 
-// Varredura do inventário: só com opção ligada e alguma aba Twitch
-// aberta. Não duplica inventário que o usuário já tenha aberto (usa
-// aquela aba, sem fechar); senão cria aba inativa e fecha só ela.
-async function runInventoryScan(reason = "alarm") {
-  if (inventoryScanRunning) {
-    logEvent("inventario-varredura", { resultado: "ignorado-rodando", motivoScan: reason });
-    return { skipped: "running" };
+// ---------- inventário: entrega, episódio de falha, limpeza ----------
+// Estado persistido (rewardsState):
+//   inventoryScan {scanId, tabId, createdTab, reason, attempt,
+//     startedAt, sentAt, deadlineAt} — varredura em andamento;
+//   inventoryFailure {count, firstAt, lastAt, lastKind, retryAt,
+//     notifyAt, notifiedAt} — episódio de falha aberto;
+//   inventoryScanSeq/inventoryLastSuccessSeq/
+//     inventoryLastFailureSeq — gerações pra relatório atrasado,
+//     duplicado ou superado nunca contar duas vezes.
+// Toda transição passa pela fila do updateRewardsState: relatório,
+// watchdog e falha terminal disputando o mesmo scanId, só o
+// primeiro muda o estado; os outros viram "superado".
+
+async function readRewardsState() {
+  const stored = await chrome.storage.local.get("rewardsState")
+    .catch(() => ({}));
+  return stored.rewardsState || {};
+}
+
+async function getInventoryAlarm(name) {
+  try { return await chrome.alarms.get(name); } catch { return null; }
+}
+async function scheduleInventoryAlarm(name, when) {
+  try {
+    await chrome.alarms.create(name, {
+      when: Number.isFinite(when) ? when : Date.now(),
+    });
+  } catch {}
+}
+async function clearInventoryAlarm(name) {
+  try { await chrome.alarms.clear(name); } catch {}
+}
+
+// Notificação de falha do inventário SEM o throttle de memória do
+// notifyReward: quem trava repetição é o episódio persistido
+// (manual notifica já; automática na 2ª falha ou no prazo de 2h,
+// 1x por episódio). O texto diz a verdade sobre o retry.
+function notifyInventoryFailure(failure) {
+  const retryPending = failure &&
+    Number.isFinite(failure.retryAt) && failure.retryAt > Date.now();
+  safeNotify("lurkerino-reward-inventory-fail", {
+    type: "basic",
+    iconUrl: "icons/icon128.png",
+    title: t("rewardDropFailTitle"),
+    message: retryPending
+      ? t("rewardInventoryFailRetryBody")
+      : t("rewardInventoryFailBody"),
+  });
+}
+
+// Limpeza da aba criada pra varrer: só fecha se ela continua sendo
+// a nossa aba de inventário (marcador na URL, ainda no inventário)
+// e o usuário não ativou ela. Ativou/navegou/perdeu o marcador:
+// desanexa sem fechar. Aba reutilizada do usuário nunca fecha.
+async function cleanupInventoryTab(scan, motivo) {
+  if (!scan || scan.createdTab !== true || scan.tabId == null) {
+    return "aba-usuario";
+  }
+  let tab = null;
+  let resultado = null;
+  try { tab = await chrome.tabs.get(scan.tabId); }
+  catch { resultado = "aba-sumiu"; }
+  if (tab) {
+    if (tab.active) resultado = "desanexada-ativa";
+    else if (!isInventoryTabUrl(tab.url)) {
+      resultado = "desanexada-navegou";
+    } else if (!hasInventoryTabMarker(tab.url)) {
+      resultado = "desanexada-sem-marcador";
+    } else {
+      markAutoClosing(scan.tabId);
+      await chrome.tabs.remove(scan.tabId).catch(() => {});
+      resultado = "fechada";
+    }
+  }
+  logEvent("inventario-limpeza", {
+    resultado, motivo, scanId: scan.scanId || null,
+  });
+  return resultado;
+}
+
+// Desligar/pausar cancela retry + prazo (alarme e campos); o
+// episódio (count/notifiedAt) fica, e o watchdog/limpeza continua.
+async function cancelInventoryRetryNotify(motivo) {
+  const [retryAlarm, notifyAlarm] = await Promise.all([
+    getInventoryAlarm(INVENTORY_RETRY_ALARM),
+    getInventoryAlarm(INVENTORY_NOTIFY_ALARM),
+  ]);
+  let changed = !!(retryAlarm || notifyAlarm);
+  await clearInventoryAlarm(INVENTORY_RETRY_ALARM);
+  await clearInventoryAlarm(INVENTORY_NOTIFY_ALARM);
+  const state = await readRewardsState();
+  const failure = state.inventoryFailure;
+  if (failure && (failure.retryAt || failure.notifyAt)) {
+    await updateRewardsState((s) => {
+      if (s.inventoryFailure) {
+        s.inventoryFailure.retryAt = null;
+        s.inventoryFailure.notifyAt = null;
+      }
+    });
+    changed = true;
+  }
+  if (changed) {
+    logEvent("inventario-retry-notify", {
+      resultado: "cancelado", motivo,
+    });
+  }
+  return changed;
+}
+
+// Religa alarmes que faltam pro estado persistido (restart) sem
+// apagar nenhum: ensureRewardsAlarms chama isto em toda
+// configuração/startup. Desligado/pausado cancela retry/prazo,
+// mas o watchdog de uma varredura em andamento continua armado.
+async function reconcileInventoryAlarms(settings) {
+  const invOn = !settings.rewardsPaused &&
+    settings.claimDropsInventory === true;
+  if (!invOn) {
+    await cancelInventoryRetryNotify(
+      settings.rewardsPaused ? "pausado" : "desligado");
+  }
+  const state = await readRewardsState();
+  const scan = state.inventoryScan;
+  const failure = state.inventoryFailure;
+  if (invOn && validInventoryFailure(failure)) {
+    if (Number.isFinite(failure.retryAt) &&
+        !(await getInventoryAlarm(INVENTORY_RETRY_ALARM))) {
+      await scheduleInventoryAlarm(
+        INVENTORY_RETRY_ALARM, failure.retryAt);
+    }
+    if (Number.isFinite(failure.notifyAt) && !failure.notifiedAt &&
+        !(await getInventoryAlarm(INVENTORY_NOTIFY_ALARM))) {
+      await scheduleInventoryAlarm(
+        INVENTORY_NOTIFY_ALARM, failure.notifyAt);
+    }
+  }
+  if (scan && validInventoryScanId(scan.scanId)) {
+    if (!(await getInventoryAlarm(INVENTORY_WATCHDOG_ALARM))) {
+      await scheduleInventoryAlarm(INVENTORY_WATCHDOG_ALARM,
+        Number.isFinite(scan.deadlineAt) ? scan.deadlineAt : Date.now());
+    }
+  } else if (state.inventoryTabId != null &&
+             !(await getInventoryAlarm(INVENTORY_WATCHDOG_ALARM))) {
+    // Legado (pré-v3.7.5): aba criada sem estado de varredura;
+    // o watchdog só limpa ela, sem contar falha.
+    await scheduleInventoryAlarm(
+      INVENTORY_WATCHDOG_ALARM, Date.now() + 60000);
+  }
+}
+
+// Falha terminal de uma varredura: conta no episódio (decisão pura
+// do lib), agenda/cancela retry+prazo e notifica se for a hora.
+// scanId já terminal (sucesso/falha de geração >=) ou superado por
+// varredura mais nova pendente vira no-op — nunca conta 2x.
+async function recordInventoryFailure({ scanId = null,
+    reason = "alarm", kind = "outro" } = {}) {
+  const data = await getData().catch(() => null);
+  const enabled = data
+    ? rewardEnabledForChannel(data.settings, null, "inventory")
+    : true;
+  const seq = scanId ? inventoryScanSeq(scanId) : null;
+  let transition = null;
+  await updateRewardsState((state) => {
+    const scan = state.inventoryScan || null;
+    if (seq != null &&
+        (seq <= (state.inventoryLastSuccessSeq || 0) ||
+         seq <= (state.inventoryLastFailureSeq || 0) ||
+         (scan && scan.scanId !== scanId))) {
+      transition = { action: "superado" };
+      return;
+    }
+    const decision = decideInventoryFailure(state.inventoryFailure, {
+      now: Date.now(), reason, kind, enabled,
+      lastSuccessAt: state.lastInventoryScanAt || null,
+    });
+    state.inventoryFailure = decision.next;
+    if (seq != null) state.inventoryLastFailureSeq = seq;
+    const clearedScan = !!(scan && scanId && scan.scanId === scanId);
+    if (clearedScan) state.inventoryScan = null;
+    delete state.inventoryTabId;
+    transition = { action: "falha", decision, clearedScan };
+  });
+  if (!transition || transition.action !== "falha") return transition;
+  const { decision } = transition;
+  if (transition.clearedScan) {
+    await clearInventoryAlarm(INVENTORY_WATCHDOG_ALARM);
+  }
+  if (decision.scheduleRetry) {
+    await scheduleInventoryAlarm(
+      INVENTORY_RETRY_ALARM, decision.next.retryAt);
+  } else {
+    await clearInventoryAlarm(INVENTORY_RETRY_ALARM);
+  }
+  if (decision.scheduleNotify) {
+    await scheduleInventoryAlarm(
+      INVENTORY_NOTIFY_ALARM, decision.next.notifyAt);
+  } else {
+    await clearInventoryAlarm(INVENTORY_NOTIFY_ALARM);
+  }
+  if (decision.notify) notifyInventoryFailure(decision.next);
+  return transition;
+}
+
+// Watchdog: varredura enviada (ou nem entregue, se o service
+// worker morreu no loop) sem relatório até o prazo generoso conta
+// falha terminal igual às outras (retry/prazo/notificação pela
+// mesma decisão) e limpa a aba criada. Alarme adiantado ou de
+// geração antiga só reagenda pro prazo do estado atual.
+async function handleInventoryWatchdog() {
+  const state = await readRewardsState();
+  const scan = state.inventoryScan || null;
+  if (!scan || !validInventoryScanId(scan.scanId)) {
+    if (state.inventoryTabId != null) {
+      const legacy = {
+        tabId: state.inventoryTabId, createdTab: true, scanId: null,
+      };
+      await updateRewardsState((s) => { delete s.inventoryTabId; });
+      await cleanupInventoryTab(legacy, "legado");
+    }
+    return { ignored: "sem-varredura" };
+  }
+  if (Number.isFinite(scan.deadlineAt) &&
+      scan.deadlineAt > Date.now() + 1000) {
+    await scheduleInventoryAlarm(
+      INVENTORY_WATCHDOG_ALARM, scan.deadlineAt);
+    logEvent("inventario-watchdog", {
+      resultado: "cedo-reagendado", scanId: scan.scanId,
+    });
+    return { rescheduled: true };
+  }
+  const kind = scan.sentAt ? "sem-relatorio" : "nao-entregue";
+  const transition = await recordInventoryFailure({
+    scanId: scan.scanId, reason: scan.reason || "alarm", kind,
+  });
+  const limpeza = await cleanupInventoryTab(scan, "watchdog");
+  logEvent("inventario-watchdog", {
+    resultado: transition && transition.action === "falha"
+      ? "sem-relatorio" : "superado",
+    scanId: scan.scanId, motivoScan: scan.reason || "alarm",
+    erroKind: kind, limpeza,
+    falhas: transition && transition.decision
+      ? transition.decision.next.count : null,
+    notificou: !!(transition && transition.decision &&
+      transition.decision.notify),
+  });
+  return transition;
+}
+
+// Retry único da 1ª falha (~10 min). Validado contra o episódio:
+// sem retry pendente, varredura já rodando (substituiu o retry),
+// desligado/pausado ou alarme adiantado não varre. Sem aba Twitch
+// adia mais ~10 min sem contar falha nem notificar.
+async function handleInventoryRetry() {
+  const state = await readRewardsState();
+  const failure = state.inventoryFailure;
+  if (!validInventoryFailure(failure) ||
+      !Number.isFinite(failure.retryAt)) {
+    logEvent("inventario-retry", { resultado: "ignorado-sem-retry" });
+    return { ignored: "sem-retry" };
+  }
+  if (state.inventoryScan) {
+    await updateRewardsState((s) => {
+      if (s.inventoryFailure) s.inventoryFailure.retryAt = null;
+    });
+    await clearInventoryAlarm(INVENTORY_RETRY_ALARM);
+    logEvent("inventario-retry", {
+      resultado: "substituido-rodando",
+      scanId: state.inventoryScan.scanId || null,
+    });
+    return { ignored: "rodando" };
+  }
+  if (failure.retryAt > Date.now() + 1000) {
+    await scheduleInventoryAlarm(
+      INVENTORY_RETRY_ALARM, failure.retryAt);
+    logEvent("inventario-retry", { resultado: "cedo-reagendado" });
+    return { rescheduled: true };
   }
   const data = await getData();
   if (!rewardEnabledForChannel(data.settings, null, "inventory")) {
-    logEvent("inventario-varredura", { resultado: "ignorado-desligado", motivoScan: reason });
-    return { skipped: "off" };
+    await cancelInventoryRetryNotify("desligado");
+    logEvent("inventario-retry", { resultado: "ignorado-desligado" });
+    return { ignored: "off" };
+  }
+  const result = await runInventoryScan("retry");
+  if (result && result.skipped === "no-twitch-tab") {
+    const retryAt = Date.now() + INVENTORY_RETRY_MS;
+    await updateRewardsState((s) => {
+      if (validInventoryFailure(s.inventoryFailure)) {
+        s.inventoryFailure.retryAt = retryAt;
+      }
+    });
+    await scheduleInventoryAlarm(INVENTORY_RETRY_ALARM, retryAt);
+    logEvent("inventario-retry", { resultado: "adiado-sem-aba" });
+  }
+  return result;
+}
+
+// Prazo independente: episódio aberto e sem sucesso até notifyAt
+// notifica 1x, mesmo que nenhum retry/varredura tenha acontecido
+// no meio. Sem aba Twitch adia (sem-aba não entra no prazo);
+// desligado/pausado cancela; já notificado é no-op.
+async function handleInventoryNotify() {
+  const state = await readRewardsState();
+  const failure = state.inventoryFailure;
+  if (!validInventoryFailure(failure) || failure.notifiedAt ||
+      !Number.isFinite(failure.notifyAt)) {
+    await clearInventoryAlarm(INVENTORY_NOTIFY_ALARM);
+    logEvent("inventario-notificacao", {
+      resultado: "ignorado-sem-prazo",
+    });
+    return { ignored: "sem-prazo" };
+  }
+  if (failure.notifyAt > Date.now() + 1000) {
+    await scheduleInventoryAlarm(
+      INVENTORY_NOTIFY_ALARM, failure.notifyAt);
+    logEvent("inventario-notificacao", {
+      resultado: "cedo-reagendado",
+    });
+    return { rescheduled: true };
+  }
+  const data = await getData();
+  if (!rewardEnabledForChannel(data.settings, null, "inventory")) {
+    await cancelInventoryRetryNotify("desligado");
+    logEvent("inventario-notificacao", {
+      resultado: "ignorado-desligado",
+    });
+    return { ignored: "off" };
   }
   const tabs = await chrome.tabs.query({
     url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
   }).catch(() => []);
   if (!tabs.length) {
-    logEvent("inventario-varredura", { resultado: "ignorado-sem-aba-twitch", motivoScan: reason });
-    return { skipped: "no-twitch-tab" };
+    await scheduleInventoryAlarm(INVENTORY_NOTIFY_ALARM,
+      Date.now() + INVENTORY_RETRY_MS);
+    logEvent("inventario-notificacao", {
+      resultado: "adiado-sem-aba",
+    });
+    return { deferred: "no-twitch-tab" };
   }
-  inventoryScanRunning = true;
-  let createdTabId = null;
+  let shouldNotify = false;
+  let episode = null;
+  await updateRewardsState((s) => {
+    const current = s.inventoryFailure;
+    if (validInventoryFailure(current) && !current.notifiedAt &&
+        Number.isFinite(current.notifyAt) &&
+        current.notifyAt <= Date.now() + 1000) {
+      current.notifiedAt = Date.now();
+      episode = { ...current };
+      shouldNotify = true;
+    }
+  });
+  await clearInventoryAlarm(INVENTORY_NOTIFY_ALARM);
+  if (shouldNotify) {
+    notifyInventoryFailure(episode);
+    logEvent("inventario-notificacao", {
+      resultado: "prazo-sem-sucesso", falhas: episode.count,
+    });
+  }
+  return { notified: shouldNotify };
+}
+
+// Varredura do inventário: só com opção ligada e alguma aba Twitch
+// aberta. Não duplica inventário que o usuário já tenha aberto (usa
+// aquela aba, sem fechar); senão cria aba inativa com marcador e
+// fecha só ela. Ignorado (desligado/rodando/sem-aba) não conta
+// falha nem notifica; varredura que começa substitui o retry.
+async function runInventoryScan(reason = "alarm") {
+  if (inventoryScanClaim) {
+    logEvent("inventario-varredura", {
+      resultado: "ignorado-rodando", motivoScan: reason,
+    });
+    return { skipped: "running" };
+  }
+  inventoryScanClaim = true; // síncrono, antes de qualquer await
   try {
-    const isInventory = (tab) => {
-      try {
-        return new URL(tab.url).pathname.replace(/\/$/, "") ===
-          "/drops/inventory";
-      } catch { return false; }
-    };
-    let target = tabs.find(isInventory);
+    return await runInventoryScanInner(reason);
+  } finally {
+    inventoryScanClaim = false;
+  }
+}
+
+async function runInventoryScanInner(reason) {
+  let phase = "preparar";
+  let target = null;
+  let createdTab = false;
+  let scan = null;
+  try {
+    const data = await getData();
+    if (!rewardEnabledForChannel(data.settings, null, "inventory")) {
+      logEvent("inventario-varredura", {
+        resultado: "ignorado-desligado", motivoScan: reason,
+      });
+      return { skipped: "off" };
+    }
+    const before = await readRewardsState();
+    if (before.inventoryScan) {
+      const pending = before.inventoryScan;
+      if (Number.isFinite(pending.deadlineAt) &&
+          pending.deadlineAt > Date.now()) {
+        logEvent("inventario-varredura", {
+          resultado: "ignorado-rodando", motivoScan: reason,
+          scanId: pending.scanId || null,
+        });
+        return { skipped: "running" };
+      }
+      // Prazo vencido sem o watchdog ter rodado (restart): conta a
+      // falha terminal e limpa antes de começar a nova geração.
+      await handleInventoryWatchdog();
+    }
+    const tabs = await chrome.tabs.query({
+      url: ["https://www.twitch.tv/*", "https://twitch.tv/*"],
+    }).catch(() => []);
+    if (!tabs.length) {
+      logEvent("inventario-varredura", {
+        resultado: "ignorado-sem-aba-twitch", motivoScan: reason,
+      });
+      return { skipped: "no-twitch-tab" };
+    }
+    phase = "criar-aba";
+    const inventoryTabs = tabs.filter((tab) =>
+      isInventoryTabUrl(tab.url));
+    target = inventoryTabs.find((tab) => !tab.discarded) ||
+      inventoryTabs[0] || null;
     if (!target) {
       const mainWindow = await getMainWindow();
       target = await chrome.tabs.create({
@@ -1964,104 +2672,280 @@ async function runInventoryScan(reason = "alarm") {
         active: false,
         ...(mainWindow ? { windowId: mainWindow.id } : {}),
       });
-      createdTabId = target.id;
+      createdTab = true;
       keepTabAwake(target.id);
-      await updateRewardsState((state) => {
-        state.inventoryTabId = createdTabId;
-      });
     }
-    // Espera o content carregar e pede a varredura (ele reporta de
-    // volta com inventoryReport; o fechamento vem de lá ou do teto).
-    const deadline = Date.now() + 90000;
+    phase = "persistir";
+    const startedAt = Date.now();
+    scan = await updateRewardsState((state) => {
+      if (state.inventoryScan) return null; // outra geração ganhou
+      const seq = (state.inventoryScanSeq || 0) + 1;
+      state.inventoryScanSeq = seq;
+      const created = {
+        scanId: "inv-" + seq + "-" +
+          (Math.random().toString(36).slice(2, 9) + "xxxx").slice(0, 7),
+        tabId: target.id,
+        createdTab,
+        reason,
+        attempt: (validInventoryFailure(state.inventoryFailure)
+          ? Math.floor(state.inventoryFailure.count) : 0) + 1,
+        startedAt,
+        sentAt: null,
+        deadlineAt: startedAt + INVENTORY_WATCHDOG_MS,
+      };
+      state.inventoryScan = created;
+      delete state.inventoryTabId;
+      // Varredura regular/manual/retry que começa substitui o
+      // retry pendente (o episódio continua até um sucesso).
+      if (state.inventoryFailure) {
+        state.inventoryFailure.retryAt = null;
+      }
+      return created;
+    });
+    if (!scan) {
+      const limpeza = createdTab
+        ? await cleanupInventoryTab(
+            { tabId: target.id, createdTab: true, scanId: null },
+            "corrida")
+        : "aba-usuario";
+      logEvent("inventario-varredura", {
+        resultado: "ignorado-rodando", motivoScan: reason, limpeza,
+      });
+      return { skipped: "running" };
+    }
+    await clearInventoryAlarm(INVENTORY_RETRY_ALARM);
+    await scheduleInventoryAlarm(
+      INVENTORY_WATCHDOG_ALARM, scan.deadlineAt);
+    phase = "enviar";
+    // Entrega com ack do content (started/duplicate/busy/
+    // wrong-page, trava síncrona lá). Sem receptor repete até o
+    // teto (aba carregando) conferindo se a aba sumiu/navegou;
+    // aba-sumiu/contexto-invalidado não adianta repetir. O mesmo
+    // scanId torna repetir seguro (duplicate/relatório em cache).
+    const loopStarted = Date.now();
+    let tentativas = 0;
+    let status = null;
+    let erroKind = null;
+    let descartada = target.discarded === true;
     let sent = false;
-    while (!sent && Date.now() < deadline) {
+    while (true) {
+      tentativas += 1;
       try {
-        await chrome.tabs.sendMessage(target.id, {
-          type: "rewardsInventoryScan", reason,
-          createdTab: createdTabId != null,
+        const ack = await chrome.tabs.sendMessage(target.id, {
+          type: "rewardsInventoryScan", reason, createdTab,
+          scanId: scan.scanId,
         });
+        if (ack && typeof ack === "object" &&
+            typeof ack.status === "string") {
+          if (ack.scanId && ack.scanId !== scan.scanId) {
+            status = "ack-divergente";
+            erroKind = "outro";
+            break;
+          }
+          status = ack.status;
+          if (status === "started" || status === "duplicate") {
+            sent = true;
+          } else if (status === "busy") {
+            erroKind = "ocupado";
+          } else if (status === "wrong-page") {
+            erroKind = "pagina-errada";
+          } else {
+            status = "ack-desconhecido";
+            erroKind = "outro";
+          }
+          break;
+        }
+        status = "sem-ack"; // content antigo: watchdog cobre
         sent = true;
-      } catch {
-        await new Promise((r) => setTimeout(r, 2000));
+        break;
+      } catch (error) {
+        erroKind = classifyInventorySendError(error);
+        status = "erro-envio";
+        if (erroKind === "aba-sumiu" ||
+            erroKind === "contexto-invalidado") break;
+        const elapsed = Date.now() - loopStarted;
+        if (elapsed >= INVENTORY_SEND_LOOP_MS) break;
+        let tab = null;
+        try { tab = await chrome.tabs.get(target.id); }
+        catch { erroKind = "aba-sumiu"; break; }
+        descartada = tab.discarded === true;
+        if (!isInventoryTabUrl(tab.url)) {
+          status = "wrong-page";
+          erroKind = "pagina-errada";
+          break;
+        }
+        await new Promise((r) => setTimeout(r,
+          Math.min(INVENTORY_SEND_RETRY_MS,
+            INVENTORY_SEND_LOOP_MS - elapsed)));
+        if (Date.now() - loopStarted >= INVENTORY_SEND_LOOP_MS) break;
       }
     }
-    logEvent("inventario-varredura", {
-      resultado: sent ? "enviada" : "nao-entregue",
-      motivoScan: reason, abaCriada: createdTabId != null,
-    });
-    if (!sent) {
-      notifyReward("inventory-fail", t("rewardDropFailTitle"),
-        t("rewardInventoryFailBody"));
-    }
-    if (createdTabId != null) {
-      setTimeout(async () => {
-        const stored = await chrome.storage.local.get("rewardsState");
-        const state = stored.rewardsState || {};
-        if (state.inventoryTabId === createdTabId) {
-          markAutoClosing(createdTabId);
-          chrome.tabs.remove(createdTabId).catch(() => {});
-          await updateRewardsState((s) => { s.inventoryTabId = null; });
+    const msLoop = Date.now() - loopStarted;
+    if (sent) {
+      const sentAt = Date.now();
+      const deadlineAt = sentAt + INVENTORY_WATCHDOG_MS;
+      const updated = await updateRewardsState((state) => {
+        if (state.inventoryScan &&
+            state.inventoryScan.scanId === scan.scanId) {
+          state.inventoryScan.sentAt = sentAt;
+          state.inventoryScan.deadlineAt = deadlineAt;
+          return true;
         }
-        inventoryScanRunning = false;
-      }, 95000);
-    } else {
-      inventoryScanRunning = false;
+        return false; // relatório já chegou (duplicate em cache)
+      });
+      if (updated) {
+        await scheduleInventoryAlarm(
+          INVENTORY_WATCHDOG_ALARM, deadlineAt);
+      }
+      logEvent("inventario-varredura", {
+        resultado: "enviada", motivoScan: reason,
+        scanId: scan.scanId, tentativa: scan.attempt,
+        abaCriada: createdTab, tentativas, msLoop, status,
+        descartada,
+      });
+      return { ok: true, createdTab, scanId: scan.scanId, status };
     }
-    return { ok: sent, createdTab: createdTabId != null };
+    const transition = await recordInventoryFailure({
+      scanId: scan.scanId, reason, kind: erroKind || "outro",
+    });
+    // Busy: outra geração varrendo na aba — não fecha a aba dela.
+    const limpeza = status === "busy"
+      ? "desanexada-ocupada"
+      : await cleanupInventoryTab(scan, "nao-entregue");
+    logEvent("inventario-varredura", {
+      resultado: "nao-entregue", motivoScan: reason,
+      scanId: scan.scanId, tentativa: scan.attempt,
+      abaCriada: createdTab, tentativas, msLoop, status,
+      erroKind: erroKind || "outro", descartada, limpeza,
+      falhas: transition && transition.decision
+        ? transition.decision.next.count : null,
+      notificou: !!(transition && transition.decision &&
+        transition.decision.notify),
+      retryAgendado: !!(transition && transition.decision &&
+        transition.decision.scheduleRetry),
+    });
+    return {
+      ok: false, createdTab, scanId: scan.scanId, status,
+      error: erroKind || "outro",
+    };
   } catch (error) {
-    inventoryScanRunning = false;
-    if (createdTabId != null) {
-      markAutoClosing(createdTabId);
-      chrome.tabs.remove(createdTabId).catch(() => {});
+    const kind = classifyInventorySendError(error);
+    if (phase === "preparar") {
+      logEvent("inventario-varredura", {
+        resultado: "excecao-preparar", motivoScan: reason,
+        erroKind: kind,
+      });
+      return { error: kind };
     }
-    return { error: String(error) };
+    // Exceção criando/persistindo/enviando: conta a falha, limpa o
+    // estado (recordInventoryFailure) e a aba criada.
+    const transition = await recordInventoryFailure({
+      scanId: scan ? scan.scanId : null, reason, kind,
+    }).catch(() => null);
+    const limpeza = createdTab && target
+      ? await cleanupInventoryTab(
+          scan || { tabId: target.id, createdTab: true, scanId: null },
+          "excecao")
+      : "aba-usuario";
+    logEvent("inventario-varredura", {
+      resultado: "nao-entregue", motivoScan: reason,
+      scanId: scan ? scan.scanId : null,
+      tentativa: scan ? scan.attempt : null,
+      abaCriada: createdTab, tentativas: 0, msLoop: 0,
+      status: "excecao-" + phase, erroKind: kind,
+      descartada: !!(target && target.discarded), limpeza,
+      falhas: transition && transition.decision
+        ? transition.decision.next.count : null,
+      notificou: !!(transition && transition.decision &&
+        transition.decision.notify),
+      retryAgendado: !!(transition && transition.decision &&
+        transition.decision.scheduleRetry),
+    });
+    return { ok: false, createdTab, error: kind };
   }
 }
 
+// Relatório do content: sucesso zera o episódio e cancela
+// retry/prazo (e o watchdog, se for a geração pendente). Duplicado
+// e geração superada por sucesso mais novo são no-op; atrasado de
+// geração antiga sem sucesso mais novo conta sucesso sem mexer
+// numa varredura mais nova pendente nem fechar a aba dela.
 async function handleInventoryReport(message, senderTabId) {
-  logEvent("inventario-relatorio", { ...diagFields(message) });
-  const storedState = await chrome.storage.local.get("rewardsState");
-  const ignored = activeIgnoredDropKeys(storedState.rewardsState || {});
-  // Pendente coerente: ignorado persistente (expirado/conectar)
-  // nunca volta pra lista nem gera aviso de prazo.
-  const pending = (Array.isArray(message.pending)
-    ? message.pending.slice(0, 50) : [])
-    .filter((drop) => drop && typeof drop === "object" &&
-      !ignored.has(drop.ignoreKey))
-    .map((drop) => ({
-      campaign: drop.campaign
-        ? String(drop.campaign).slice(0, 120) : null,
-      ignoreKey: /^[a-z0-9-]{3,80}$/i.test(drop.ignoreKey || "")
-        ? drop.ignoreKey : null,
-      expiresAt: Number.isFinite(drop.expiresAt) ? drop.expiresAt : null,
-    }));
-  const progress = Array.isArray(message.progress)
-    ? message.progress.slice(0, 50) : [];
+  const scanId = validInventoryScanId(message && message.scanId)
+    ? message.scanId : null;
+  let transition = null;
   await updateRewardsState((state) => {
+    const scan = state.inventoryScan || null;
+    const seq = scanId ? inventoryScanSeq(scanId) : null;
+    const lastSuccessSeq = state.inventoryLastSuccessSeq || 0;
+    if (seq != null && seq <= lastSuccessSeq) {
+      transition = {
+        action: seq === lastSuccessSeq ? "duplicado" : "superado",
+      };
+      return;
+    }
+    const isCurrent = !!(scan && (!scanId || scan.scanId === scanId));
+    if (isCurrent && senderTabId != null &&
+        scan.tabId !== senderTabId) {
+      transition = { action: "aba-divergente" };
+      return;
+    }
+    // Pendente coerente: ignorado persistente (expirado/conectar)
+    // nunca volta pra lista nem gera aviso de prazo.
+    const ignored = activeIgnoredDropKeys(state);
+    const pending = (Array.isArray(message.pending)
+      ? message.pending.slice(0, 50) : [])
+      .filter((drop) => drop && typeof drop === "object" &&
+        !ignored.has(drop.ignoreKey))
+      .map((drop) => ({
+        campaign: drop.campaign
+          ? String(drop.campaign).slice(0, 120) : null,
+        ignoreKey: /^[a-z0-9-]{3,80}$/i.test(drop.ignoreKey || "")
+          ? drop.ignoreKey : null,
+        expiresAt: Number.isFinite(drop.expiresAt)
+          ? drop.expiresAt : null,
+      }));
+    const progress = Array.isArray(message.progress)
+      ? message.progress.slice(0, 50) : [];
     state.lastInventoryScanAt = Date.now();
     state.pendingDrops = pending;
     if (progress.length) state.progress = progress;
+    if (seq != null) state.inventoryLastSuccessSeq = seq;
+    state.inventoryFailure = null;
+    if (isCurrent) state.inventoryScan = null;
+    delete state.inventoryTabId;
+    transition = {
+      action: isCurrent ? "sucesso"
+        : scanId ? "sucesso-atrasado" : "sucesso-legado",
+      scan: isCurrent ? scan : null,
+      pending,
+    };
   });
+  logEvent("inventario-relatorio", {
+    ...diagFields(message), scanId,
+    resultado: transition ? transition.action : "desconhecido",
+  });
+  if (!transition || !transition.pending) {
+    return { ignored: transition ? transition.action : "desconhecido" };
+  }
+  await clearInventoryAlarm(INVENTORY_RETRY_ALARM);
+  await clearInventoryAlarm(INVENTORY_NOTIFY_ALARM);
+  if (transition.scan) {
+    await clearInventoryAlarm(INVENTORY_WATCHDOG_ALARM);
+  }
   const now = Date.now();
-  for (const drop of pending) {
-    const expiry = dropExpiryState(drop.expiresAt, now);
-    if (expiry === "soon") {
+  for (const drop of transition.pending) {
+    if (dropExpiryState(drop.expiresAt, now) === "soon") {
       notifyReward("expiring", t("rewardDropExpiringTitle"),
         t("rewardDropExpiringBody", {
           campaign: drop.campaign || t("rewardDropGeneric"),
         }));
     }
   }
-  // Fecha só a aba que a extensão criou pra varrer.
-  const stored = await chrome.storage.local.get("rewardsState");
-  const state = stored.rewardsState || {};
-  if (state.inventoryTabId != null &&
-      state.inventoryTabId === senderTabId) {
-    markAutoClosing(senderTabId);
-    chrome.tabs.remove(senderTabId).catch(() => {});
-    await updateRewardsState((s) => { s.inventoryTabId = null; });
-    inventoryScanRunning = false;
-  }
+  const limpeza = transition.scan
+    ? await cleanupInventoryTab(transition.scan, "relatorio")
+    : "aba-usuario";
+  return { ok: true, action: transition.action, limpeza };
 }
 
 async function testRewardsSelectors() {
@@ -2209,7 +3093,15 @@ async function importBackup(backup) {
     await chrome.storage.local.set({
       settings, channels: imported, preloadQueue: queue,
       deferredQueue: [], pendingMove, pendingChats: {},
+      // Import limpa o estado da mensagem: attemptId antigo não
+      // valida mais nada na lista nova.
+      chatSendState: {},
     });
+    // v3.7.5: import reseta o agregador do scan (força a próxima
+    // emissão); recompensas importam desligadas, então o ensure
+    // logo abaixo já loga o "desligado" inicial se o diagnóstico
+    // importado estiver ligado.
+    await resetDebugScanState(settings.diagnosticEnabled === true);
     await ensureAlarm(settings);
     await ensureRewardsAlarms(settings);
     // Abas abertas releem a config já (nada de clicar com config
@@ -2231,6 +3123,9 @@ async function removeChannel(login) {
   }
   data.channels = data.channels.filter((c) => c.login !== login);
   await saveChannels(data.channels);
+  await updateStorageObject("chatSendState", (state) => {
+    delete state[login];
+  }).catch(() => {});
   await removeDeferred(login);
   const queue = data.preloadQueue.filter((item) => item.login !== login);
   await chrome.storage.local.set({ preloadQueue: queue });
@@ -2474,6 +3369,18 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await runInventoryScan("alarm");
     return;
   }
+  if (alarm.name === INVENTORY_RETRY_ALARM) {
+    await handleInventoryRetry();
+    return;
+  }
+  if (alarm.name === INVENTORY_NOTIFY_ALARM) {
+    await handleInventoryNotify();
+    return;
+  }
+  if (alarm.name === INVENTORY_WATCHDOG_ALARM) {
+    await handleInventoryWatchdog();
+    return;
+  }
   if (alarm.name !== ALARM_NAME) return;
   // Se o intervalo é menor que 30s, o alarme também serve pra reacordar
   // o timer rápido caso a extensão tenha dormido.
@@ -2542,7 +3449,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sender.id === chrome.runtime.id && sender.tab &&
         /^https:\/\/(www\.)?twitch\.tv\//.test(sender.tab.url || "");
       const contentTypes = [
-        "chatMessageResult", "qualityResult", "getPendingChat",
+        "chatMessageResult", "chatSendIntent", "qualityResult",
+        "getPendingChat",
         "confirmTabMuted", "playerReady", "tabAssumedByUser",
         "getRewardsConfig", "rewardResult", "rewardDetected",
         "inventoryReport", "rewardSelectorHealth", "rewardOutcome",
@@ -2553,36 +3461,87 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       switch (message.type) {
+        case "chatSendIntent": {
+          // Intenção "enviando" ANTES do clique: handler rápido,
+          // SEM waitForCheck — o content só clica depois deste ack,
+          // e segurar o ack atrás de uma checagem longa travaria o
+          // envio (ou pior, o content desistiria sem clicar).
+          const tabId = sender.tab && sender.tab.id;
+          const login = String(message.login || "").toLowerCase();
+          const urlLogin = loginFromSenderUrl(
+            sender.tab && sender.tab.url);
+          let ack = false;
+          if (login && login === urlLogin &&
+              typeof message.attemptId === "string") {
+            ack = await updateStorageObject(
+              "chatSendState", (state) => {
+                pruneChatSendState(state, Date.now());
+                const decision = decideChatSendIntent(
+                  state[login], message.attemptId, Date.now(), tabId);
+                if (decision.ack) state[login] = decision.next;
+                return decision.ack;
+              }).catch(() => false);
+          }
+          logEvent("mensagem-chat-intencao", { canal: login, ack });
+          sendResponse({ ack });
+          break;
+        }
         case "chatMessageResult": {
           await waitForCheck();
           const tabId = sender.tab && sender.tab.id;
+          const login = String(message.login || "").toLowerCase();
+          const urlLogin = loginFromSenderUrl(
+            sender.tab && sender.tab.url);
+          const mode = message.mode === "fill" ? "fill" : "send";
+          const estado = String(message.estado || "");
+          const motivo = sanitizeChatMotivo(message.motivo);
+          let decision = null;
+          // Valida login (URL do remetente) + attemptId (registro
+          // emitido): resultado velho, de outra aba/canal ou sem
+          // tentativa correspondente é ignorado, nunca sobrescreve
+          // um incerto nem mexe no relógio de 24h.
+          if (login && login === urlLogin &&
+              typeof message.attemptId === "string") {
+            decision = await updateStorageObject(
+              "chatSendState", (state) => {
+                pruneChatSendState(state, Date.now());
+                const decided = decideChatSendResult(
+                  state[login],
+                  { attemptId: message.attemptId, estado, motivo,
+                    mode, tabId, final: message.final === true },
+                  Date.now());
+                if (decided.accept) state[login] = decided.next;
+                return decided;
+              }).catch(() => null);
+          }
+          if (!decision || !decision.accept) {
+            logEvent("mensagem-chat-ignorada", {
+              canal: login || urlLogin || "?", estado, motivo, mode,
+            });
+            sendResponse({ accepted: false });
+            break;
+          }
           const data = await getData();
-          const channel = data.channels.find((c) => c.tabId === tabId);
-          if (channel && message.mode !== "fill") {
-            if (message.ok === true) {
+          const channel = data.channels.find((c) => c.login === login);
+          if (channel) {
+            if (decision.updateClock) {
               channel.lastChatMessageAt = Date.now();
               channel.lastChatMessageOk = true;
-            } else if (!channel.lastChatMessageOk) {
+            } else if (decision.markFailed &&
+                !channel.lastChatMessageOk) {
               channel.lastChatMessageOk = false;
             }
-            logEvent("mensagem-chat", {
-              canal: channel.login,
-              ok: message.ok === true,
-            });
             await saveChannels(data.channels);
-            if (!message.ok && message.mode !== "fill" &&
-                data.settings.notifications) {
-              safeNotify("lurkerino-chat-failed-" + channel.login, {
-                type: "basic",
-                iconUrl: isTwitchCdnUrl(channel.avatarUrl) ? channel.avatarUrl : "icons/icon128.png",
-                title: t("chatFailedTitle", {
-                  name: displayNameOf(channel),
-                }),
-                message: t("chatFailedBody"),
-              }, { login: channel.login });
-            }
           }
-          sendResponse({});
+          logEvent("mensagem-chat", {
+            canal: login, estado, motivo, mode,
+            origem: decision.next.origem || "?",
+            ok: estado === "ok",
+          });
+          if (decision.notify && data.settings.notifications) {
+            notifyChatOutcome(decision.notify, channel, login);
+          }
+          sendResponse({ accepted: true });
           break;
         }
         case "qualityResult": {
@@ -2602,13 +3561,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
         case "getDebugLog": {
-          const stored = await chrome.storage.local.get("debugLog");
-          sendResponse({ log: stored.debugLog || [] });
+          // v3.7.5: bytes por chave sob demanda pro painel
+          // (sem unlimitedStorage, sem podar nada).
+          const [stored, bytesByKey] = await Promise.all([
+            chrome.storage.local.get("debugLog"),
+            storageBytesByKey(),
+          ]);
+          sendResponse({
+            log: stored.debugLog || [],
+            storageBytesByKey: bytesByKey,
+          });
           break;
         }
         case "clearDebugLog": {
           await getData();
           await chrome.storage.local.set({ debugLog: [] });
+          // Limpar o log reseta o agregador: a próxima observação
+          // do scan volta a emitir (inicial), em vez de ficar
+          // silenciosa com assinatura velha.
+          await resetDebugScanState();
           logEvent("log-limpo");
           sendResponse({});
           break;
@@ -2630,7 +3601,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               return value;
             }
           );
-          sendResponse(pending ? { text: pending.text, mode: pending.mode || "send" } : {});
+          sendResponse(pending ? {
+            text: pending.text,
+            mode: pending.mode || "send",
+            attemptId: pending.attemptId || null,
+            login: pending.login,
+            origem: pending.origem || "abertura",
+          } : {});
           break;
         }
         case "confirmTabMuted": {
@@ -2853,6 +3830,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             ...message.settings,
           });
           await ensureAlarm(settings);
+          // v3.7.5: ligar o diagnóstico reseta o agregador do
+          // scan antes do ensure — pausado/desligado já emite o
+          // inicial aqui, ativo emite no próximo scan.
+          if (data.settings.diagnosticEnabled !== true &&
+              settings.diagnosticEnabled === true) {
+            await resetDebugScanState(true);
+          }
           await ensureRewardsAlarms(settings);
           await setBadge(settings, data.channels);
           // Todas as abas da Twitch relêem a config na hora

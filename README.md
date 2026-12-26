@@ -319,6 +319,34 @@ um arquivo antes. O log fica guardado dentro da extensão (últimos
 no painel gera o `lurkerino-log.txt` na hora. Ligar/desligar o
 registro e o formato das linhas continuam os mesmos.
 
+## v3.7.5 — log enxuto, mensagem honesta e inventário paciente
+
+Quatro pontos do log real de 26/12, pesquisados e debatidos com as
+IAs amigas antes de implementar:
+
+- **Log sem spam de scan**: o alarme de 1 minuto que acorda as abas
+  continua igual, mas o log só registra quando o estado muda
+  (número de abas elegíveis, pausado, desligado) + um resumo a cada
+  15 minutos. O teto continua 1000 eventos — agora eles cobrem
+  muito mais tempo. O painel mostra o tamanho guardado por tipo de
+  dado (log, históricos, canais…), sem permissão nova.
+- **Mensagem no chat em 3 estados**: antes de clicar em enviar, a
+  extensão grava a intenção; depois classifica **confirmada**,
+  **incerta** (clicou mas não deu pra confirmar — nunca reenvia pra
+  não duplicar, bloqueia nova tentativa por 24h e avisa com texto
+  honesto) ou **não enviada** (rascunho teu, aba assumida, recusa
+  explícita da Twitch tipo modo lento/só seguidores). Confirmação
+  tardia só de leitura pode promover incerta pra confirmada.
+  Rascunho nunca é apagado e aba assumida não é tocada.
+- **Inventário paciente**: se a varredura de Drops não conseguir
+  entregar o pedido pra aba, o erro entra classificado no log, ela
+  tenta de novo uma vez em ~10 minutos e só te avisa na segunda
+  falha seguida ou se ficar mais de ~2 horas sem varredura boa
+  (varredura manual que falha avisa na hora). Cada varredura tem
+  identidade própria pra nunca clicar duas vezes no mesmo Drop, e
+  a aba criada pela extensão é fechada por alarme — aba tua nunca
+  é fechada.
+
 ## v3.7.4 — recompensas em toda aba + Drop expirado ignorado
 
 Dois pedidos do Bio depois do teste real de 25/12:
