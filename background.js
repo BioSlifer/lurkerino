@@ -216,7 +216,7 @@ function newChannel(login, mode = "lurk") {
     tabId: null,
     openedByExt: false,
     assumedTabId: null, // aba de lurk que o usuário assumiu pra assistir
-    formerAssumedTabId: null, // aba assumida de live anterior: não readotar sozinho (BG-01)
+    formerAssumedTabId: null, // aba assumida de live anterior: conta como presente no dedupe, sem voltar a ser gerenciada (v3.7.7)
     muteFailCount: 0, // falhas de mute nesta live (BG-06)
     muteRetryAt: 0, // próxima tentativa de abertura após mute falhar
     wantsOpen: false, // ao vivo, mas esperando vaga/fila pra abrir
@@ -841,31 +841,23 @@ async function sweepChatSendState(settings, channels) {
 // resultado/intenção só valem se o login da mensagem casar com ele
 // E o attemptId casar com o registro emitido pra esse login.
 function loginFromSenderUrl(url) {
-  try {
-    const parts = new URL(url).pathname.toLowerCase()
-      .split("/").filter(Boolean);
-    if (parts.length === 1) return parts[0];
-    if (parts.length === 2 && parts[1] === "chat") return parts[0];
-  } catch {}
-  return null;
+  return channelLoginFromTabUrl(url);
 }
 
-async function findChannelTab(login, excludeTabId = null) {
-  const tabs = await chrome.tabs.query({
-    url: ["*://www.twitch.tv/" + login + "*", "*://twitch.tv/" + login + "*"],
-  });
+// Dedupe forte (v3.7.7): varre TODAS as abas de TODAS as janelas
+// (sem filtro de URL na query, que perdia aba ainda carregando) e
+// casa pelo login normalizado da URL — ou do pendingUrl, quando a
+// aba acabou de ser criada e ainda não comitou a navegação.
+// Aceita /canal, /canal/, /canal/chat e /popout/canal/chat.
+// Aba manual, assumida ou de live anterior conta como presente:
+// nunca abrir outra do mesmo canal.
+async function findChannelTab(login) {
+  const wanted = String(login || "").toLowerCase();
+  const tabs = await chrome.tabs.query({}).catch(() => []);
   return (
-    tabs.find((tab) => {
-      if (excludeTabId != null && tab.id === excludeTabId) return false;
-      try {
-        const url = new URL(tab.url);
-        const pathname = url.pathname.toLowerCase();
-        // Aceita /canal e /canal/chat (lurk manual com chat aberto),
-        return pathname === "/" + login || pathname === "/" + login + "/chat";
-      } catch {
-        return false;
-      }
-    }) || null
+    tabs.find((tab) =>
+      channelLoginFromTabUrl(tab.url) === wanted ||
+      channelLoginFromTabUrl(tab.pendingUrl) === wanted) || null
   );
 }
 
@@ -1135,19 +1127,38 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
       channel.lastChatMessageOk &&
       Date.now() - (channel.lastChatMessageAt || 0) < 24 * 60 * 60 * 1000
     );
-  const existing = await findChannelTab(
-    channel.login, manual ? null : channel.formerAssumedTabId);
+  // Dedupe (v3.7.7): qualquer aba do canal já aberta — manual,
+  // assumida, de live anterior (formerAssumedTabId) ou nossa —
+  // conta como presente e NADA novo abre. Antes a aba assumida de
+  // live anterior era excluída da busca (BG-01) e um lurk novo
+  // abria ao lado dela: duplicado na tela do usuário.
+  const existing = await findChannelTab(channel.login);
   if (existing) {
     const wasOurs = channel.tabId === existing.id && channel.openedByExt;
+    const wasFormerAssumed =
+      channel.formerAssumedTabId === existing.id;
     let markedOurs = false;
     try {
-      markedOurs = new URL(existing.url).searchParams
-        .get("lurkerino_ext") === "lurk";
+      markedOurs = new URL(existing.url || existing.pendingUrl)
+        .searchParams.get("lurkerino_ext") === "lurk";
     } catch {}
     channel.tabId = existing.id;
-    channel.openedByExt = wasOurs || markedOurs;
+    // Aba assumida/manual não volta a ser gerenciada: fica do
+    // usuário (openedByExt=false, assumida), só registrada como
+    // presente pra não duplicar nem fechar/remutar depois.
+    channel.openedByExt = wasFormerAssumed
+      ? false : (wasOurs || markedOurs);
     channel.wantsOpen = false;
     channel.formerAssumedTabId = null;
+    if (wasFormerAssumed || !channel.openedByExt) {
+      channel.assumedTabId = existing.id;
+    }
+    logEvent("abrir-dedupe", {
+      canal: channel.login, modo: effectiveMode, manual,
+      motivo: wasFormerAssumed ? "aba-assumida-anterior"
+        : wasOurs ? "aba-gerenciada"
+        : markedOurs ? "aba-marcada" : "aba-existente",
+    });
     // Aba de lurk ativa ou desmutada = usuário assistindo nela:
     // marca como assumida pra nunca remutar/repreparar.
     if (channel.openedByExt && effectiveMode === "lurk" &&
@@ -1540,11 +1551,11 @@ async function verifyTabs(channels, pendingMove = null) {
     let tab = null;
     try {
       tab = await chrome.tabs.get(channel.tabId);
-      const pathname = new URL(tab.url).pathname.toLowerCase();
-      if (
-        pathname !== "/" + channel.login &&
-        pathname !== "/" + channel.login + "/chat"
-      ) {
+      // Mesmo casamento do dedupe (barra final, /chat, popout,
+      // pendingUrl carregando): soltar o tabId aqui por URL fora
+      // do padrão antigo fazia abrir duplicado depois (v3.7.7).
+      if (channelLoginFromTabUrl(tab.url) !== channel.login &&
+          channelLoginFromTabUrl(tab.pendingUrl) !== channel.login) {
         throw new Error("navigated");
       }
     } catch {
@@ -1704,8 +1715,9 @@ async function checkLiveInner() {
       await chrome.storage.local.set({ preloadQueue: queue });
       if (channel.tabId != null && isUserAssumedTab(channel, channel.tabId)) {
         // Live acabou na aba que o usuário assumiu: não fecha a aba
-        // dele; ela vira aba normal e o próximo lurk abre outra
-        // (BG-01: soltar o tabId e lembrar a aba pra não readotar).
+        // dele; solta o tabId e lembra a aba — na próxima live ela
+        // conta como presente no dedupe e nenhum lurk duplicado
+        // abre ao lado dela (v3.7.7).
         channel.formerAssumedTabId = channel.tabId;
         chrome.tabs.sendMessage(channel.tabId, {
           type: "rewardsConfigChanged",
@@ -2343,13 +2355,14 @@ async function scanWithFreshActivation(scan) {
 // Limpeza da aba da varredura (v3.7.6): aba criada pela extensão
 // (createdTab + tabId do scan persistido) fecha SEMPRE ao fim —
 // sem candidatos, só ignorados, com resgate, falha, watchdog,
-// não-entregue — desde que ainda esteja na página do inventário.
+// não-entregue — desde que ainda esteja dentro da Twitch
+// (v3.7.7: rota intermediária/wrong-page também fecha).
 // O marcador ?lurkerino_ext=inventory NÃO é exigido: a Twitch
 // (SPA) remove a query ao carregar, e exigir o marcador deixava a
 // aba órfã aberta pra sempre (e a varredura seguinte reutilizava
 // ela como se fosse do usuário). Só desanexa sem fechar se o
 // usuário ativou a aba durante a varredura (userActivated) ou se
-// ela navegou pra fora do inventário. Aba pré-existente do
+// ela navegou pra fora da Twitch. Aba pré-existente do
 // usuário reutilizada nunca fecha; aba já aberta COM marcador é
 // nossa de varredura anterior e entra como createdTab (ver
 // runInventoryScanInner). Todo caminho loga inventario-limpeza.
@@ -2382,7 +2395,12 @@ async function cleanupInventoryTab(scan, motivo) {
       resultado = "desanexada-ativada-pelo-usuario";
     } else if (occupiedByOther) {
       resultado = "desanexada-ocupada";
-    } else if (!isInventoryTabUrl(tab.url)) {
+    } else if (!isTwitchOrBlankTabUrl(tab.pendingUrl || tab.url)) {
+      // Só não fecha se saiu da Twitch (ação do usuário). Dentro
+      // da Twitch — inventário, rota intermediária do SPA, outra
+      // página — aba criada por nós fecha sempre (v3.7.7: antes
+      // wrong-page caía em desanexada-navegou e a aba ficava
+      // ~10min aberta esperando o retry).
       resultado = "desanexada-navegou";
     } else {
       markAutoClosing(scan.tabId);
@@ -2809,15 +2827,38 @@ async function runInventoryScanInner(reason) {
     phase = "enviar";
     // Entrega com ack do content (started/duplicate/busy/
     // wrong-page, trava síncrona lá). Sem receptor repete até o
-    // teto (aba carregando) conferindo se a aba sumiu/navegou;
-    // aba-sumiu/contexto-invalidado não adianta repetir. O mesmo
-    // scanId torna repetir seguro (duplicate/relatório em cache).
+    // teto (aba carregando); wrong-page/busy também são
+    // transitórios em aba recém-criada (v3.7.7: a Twitch roteia
+    // a SPA e o content responde de uma rota intermediária —
+    // falhar na hora deixava a aba aberta ~10min até o retry).
+    // Repete por segundos, não minutos; o retry de 10min fica só
+    // pra falha real persistente, sem aba esperando aberta.
+    // Aba-sumiu/contexto-invalidado/saiu-da-Twitch não adianta
+    // repetir. O mesmo scanId torna repetir seguro.
     const loopStarted = Date.now();
     let tentativas = 0;
     let status = null;
     let erroKind = null;
     let descartada = target.discarded === true;
     let sent = false;
+    // Espera um respiro e diz se vale tentar de novo dentro do
+    // teto dado, conferindo se a aba ainda existe/está na Twitch.
+    const waitAndRetry = async (capMs) => {
+      const elapsed = Date.now() - loopStarted;
+      if (elapsed >= capMs) return false;
+      let tab = null;
+      try { tab = await chrome.tabs.get(target.id); }
+      catch { erroKind = "aba-sumiu"; status = "erro-envio"; return false; }
+      descartada = tab.discarded === true;
+      if (!isTwitchOrBlankTabUrl(tab.pendingUrl || tab.url)) {
+        status = "wrong-page";
+        erroKind = "pagina-errada";
+        return false;
+      }
+      await new Promise((r) => setTimeout(r,
+        Math.min(INVENTORY_SEND_RETRY_MS, capMs - elapsed)));
+      return Date.now() - loopStarted < capMs;
+    };
     while (true) {
       tentativas += 1;
       try {
@@ -2835,14 +2876,28 @@ async function runInventoryScanInner(reason) {
           status = ack.status;
           if (status === "started" || status === "duplicate") {
             sent = true;
-          } else if (status === "busy") {
-            erroKind = "ocupado";
-          } else if (status === "wrong-page") {
-            erroKind = "pagina-errada";
-          } else {
-            status = "ack-desconhecido";
-            erroKind = "outro";
+            break;
           }
+          if (status === "busy") {
+            erroKind = "ocupado";
+            if (await waitAndRetry(INVENTORY_WRONG_PAGE_LOOP_MS)) {
+              continue;
+            }
+            break;
+          }
+          if (status === "wrong-page") {
+            erroKind = "pagina-errada";
+            // Aba do usuário fora do inventário: ele navegou,
+            // não fica insistindo. Aba criada por nós: espera a
+            // rota assentar e tenta de novo em segundos.
+            if (createdTab &&
+                await waitAndRetry(INVENTORY_WRONG_PAGE_LOOP_MS)) {
+              continue;
+            }
+            break;
+          }
+          status = "ack-desconhecido";
+          erroKind = "outro";
           break;
         }
         status = "sem-ack"; // content antigo: watchdog cobre
@@ -2853,21 +2908,7 @@ async function runInventoryScanInner(reason) {
         status = "erro-envio";
         if (erroKind === "aba-sumiu" ||
             erroKind === "contexto-invalidado") break;
-        const elapsed = Date.now() - loopStarted;
-        if (elapsed >= INVENTORY_SEND_LOOP_MS) break;
-        let tab = null;
-        try { tab = await chrome.tabs.get(target.id); }
-        catch { erroKind = "aba-sumiu"; break; }
-        descartada = tab.discarded === true;
-        if (!isInventoryTabUrl(tab.url)) {
-          status = "wrong-page";
-          erroKind = "pagina-errada";
-          break;
-        }
-        await new Promise((r) => setTimeout(r,
-          Math.min(INVENTORY_SEND_RETRY_MS,
-            INVENTORY_SEND_LOOP_MS - elapsed)));
-        if (Date.now() - loopStarted >= INVENTORY_SEND_LOOP_MS) break;
+        if (!(await waitAndRetry(INVENTORY_SEND_LOOP_MS))) break;
       }
     }
     const msLoop = Date.now() - loopStarted;

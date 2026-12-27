@@ -153,6 +153,56 @@ function isUserAssumedTab(channel, tabId) {
   return !!channel && tabId != null && channel.assumedTabId === tabId;
 }
 
+// Login do canal numa URL de aba da Twitch, ou null. Aceita
+// /canal, /canal/ (barra final), /canal/chat e
+// /popout/canal/chat, em www/sem www/m, com qualquer query.
+// É a base do dedupe (v3.7.7): antes de abrir, TODAS as abas são
+// varridas por esta função — aba manual, assumida ou de live
+// anterior do mesmo canal conta como presente e nada duplica.
+// Páginas da própria Twitch (/drops/..., /directory/...) e
+// subpáginas do canal que não são a live (/canal/videos) não
+// contam.
+function channelLoginFromTabUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (!/^(www\.|m\.)?twitch\.tv$/i.test(parsed.hostname)) {
+      return null;
+    }
+    const parts = parsed.pathname.toLowerCase()
+      .split("/").filter(Boolean);
+    let login = null;
+    if (parts.length === 1) login = parts[0];
+    else if (parts.length === 2 && parts[1] === "chat") {
+      login = parts[0];
+    } else if (parts.length === 3 && parts[0] === "popout" &&
+               parts[2] === "chat") {
+      login = parts[1];
+    }
+    if (!login || !/^[a-z0-9_]{4,25}$/.test(login)) return null;
+    const reserved = new Set([
+      "videos", "directory", "settings", "subscriptions",
+      "inventory", "wallet", "drops", "search", "following",
+      "friends", "messages", "notifications", "login", "signup",
+      "activate", "downloads", "turbo", "prime", "store", "bits",
+      "moderator", "dashboard", "popout", "embed", "clips",
+      "schedule", "about",
+    ]);
+    return reserved.has(login) ? null : login;
+  } catch { return null; }
+}
+
+// URL ainda dentro da Twitch (qualquer página) ou aba recém-criada
+// ainda sem URL final (about:blank/vazia)? Usado na limpeza do
+// inventário: aba criada por nós fecha mesmo se a Twitch
+// redirecionou pra outra página dela; só não fecha se navegou pra
+// fora da Twitch (ação do usuário).
+function isTwitchOrBlankTabUrl(url) {
+  if (!url || url === "about:blank") return true;
+  try {
+    return /^(www\.|m\.)?twitch\.tv$/i.test(new URL(url).hostname);
+  } catch { return false; }
+}
+
 // Só remuta aba de lurk em segundo plano que continua sendo lurk:
 // aba ativa (usuário assistindo) ou assumida nunca é remutada.
 function shouldRemuteLurkTab(channel, tab) {
@@ -791,6 +841,11 @@ function classifyChatRefusal(text) {
 // o background só persiste, agenda alarme, notifica e limpa a aba.
 const INVENTORY_SEND_LOOP_MS = 90 * 1000; // teto tentando entregar
 const INVENTORY_SEND_RETRY_MS = 2 * 1000; // respiro entre entregas
+// v3.7.7: ack wrong-page/busy em aba recém-criada é transitório
+// (a Twitch ainda está roteando a SPA e o content responde de uma
+// rota intermediária): repete a entrega por até 30s em vez de
+// falhar na hora e deixar a aba aberta esperando o retry de 10min.
+const INVENTORY_WRONG_PAGE_LOOP_MS = 30 * 1000;
 const INVENTORY_RETRY_MS = 10 * 60 * 1000; // retry único da 1ª falha
 const INVENTORY_NOTIFY_AFTER_MS = 2 * 60 * 60 * 1000; // sem sucesso
 const INVENTORY_WATCHDOG_MS = 4 * 60 * 1000; // sem relatório/limpeza

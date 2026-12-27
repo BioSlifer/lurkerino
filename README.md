@@ -396,3 +396,30 @@ extensão (sobra de varredura anterior), é tratada como nossa e
 fecha ao fim. O log de diagnóstico registra cada limpeza
 (`inventario-limpeza`) com o resultado e o motivo.
 
+## v3.7.7 — sem lurk duplicado e inventário sem aba presa
+
+Dois bugs do log real de 27/12:
+
+**Lurk duplicado**: se a aba de um canal já estava aberta — tu
+abriu na mão, assumiu pra assistir ou ela ficou da live anterior —
+o Lurkerino podia abrir outra do mesmo canal ao lado. Agora, antes
+de abrir, ele varre **todas as abas de todas as janelas** pelo
+endereço do canal (aceita barra final, `/chat`, popout do chat e
+aba ainda carregando): achou uma, ela conta como presente, nada
+novo abre e o log registra `abrir-dedupe` com o motivo. A aba
+assumida/manual continua tua — não é remutada, não fecha no fim da
+live e não recebe mensagem; ela só impede a duplicada. Subpágina
+do canal (ex.: `/videos`) não conta como presença.
+
+**Aba do inventário presa**: a varredura de Drops criava a aba e a
+primeira entrega respondia "página errada" na hora (a Twitch ainda
+estava roteando a página), a aba ficava aberta e só o retry de
+10 minutos depois varria e fechava. Agora "página errada"/"ocupado"
+em aba criada pela extensão são tratados como transitórios: a
+entrega repete por até 30 segundos até a página assentar, e a
+varredura conclui em segundos. Se mesmo assim falhar de verdade, a
+aba criada fecha na hora (mesmo fora da página do inventário, desde
+que dentro da Twitch) e o retry de 10 minutos acontece sem aba
+esperando aberta. Se tu ativar a aba criada durante a varredura,
+ela vira tua e não fecha; aba de inventário que tu já tinha aberta
+continua nunca sendo fechada.
