@@ -228,6 +228,16 @@ function newChannel(login, mode = "lurk") {
   };
 }
 
+function dedupeQueue(queue) {
+  if (!Array.isArray(queue)) return [];
+  const seen = new Set();
+  return queue.filter((item) => {
+    if (!item || !item.login || seen.has(item.login)) return false;
+    seen.add(item.login);
+    return true;
+  });
+}
+
 async function getData() {
   const stored = await chrome.storage.local.get([
     "settings",
@@ -290,10 +300,11 @@ async function getData() {
     pendingMove:
       stored.pendingMove && Number.isFinite(stored.pendingMove.tabId)
         ? stored.pendingMove : null,
-    preloadQueue: Array.isArray(stored.preloadQueue)
-      ? stored.preloadQueue.filter((i) => i && i.login) : [],
-    deferredQueue: Array.isArray(stored.deferredQueue)
-      ? stored.deferredQueue.filter((i) => i && i.login) : [],
+    // Filas sem duplicado por canal (v3.7.8): entrada repetida na
+    // fila de adiados fazia attemptOpen rodar de novo a cada tick
+    // do watcher (abrir repetido no log de 27/12).
+    preloadQueue: dedupeQueue(stored.preloadQueue),
+    deferredQueue: dedupeQueue(stored.deferredQueue),
   };
 }
 
@@ -1105,6 +1116,64 @@ function registerOpenResult(channel, result, manual = false) {
   }
 }
 
+
+// Trava de abertura por canal (v3.7.8): abertura em andamento
+// persistida com timestamp. Checks, watcher de adiados, fila da
+// janelinha e startup podem chamar attemptOpen pro mesmo canal em
+// sequência curta; sem trava, cada chamada com a janelinha ocupada
+// logava "abrir" e reentrava (viihtoia 7x em 22s no log de 27/12,
+// só 1 aba de verdade). Com trava: um abrir por canal por vez, e
+// tentativa repetida vira abertura-bloqueada com motivo (log no
+// máximo 1x/min por canal). Trava velha (>2 min, ex. service
+// worker morreu no meio) expira sozinha.
+const OPENING_LOCK_MS = 2 * 60 * 1000;
+async function openingGuard(login, manual) {
+  const stored = await chrome.storage.local.get(
+    ["pendingMove", "preloadQueue"]);
+  const preloading = stored.pendingMove &&
+    stored.pendingMove.login === login;
+  const queued = (stored.preloadQueue || [])
+    .some((item) => item.login === login);
+  return updateStorageObject("openingState", (state) => {
+    const now = Date.now();
+    for (const key of Object.keys(state)) {
+      if (!state[key] || now - (state[key].at || 0) > OPENING_LOCK_MS) {
+        delete state[key];
+      }
+    }
+    const entry = state[login];
+    let motivo = null;
+    if (preloading) motivo = "pre-carregando";
+    else if (queued) motivo = "ja-na-fila";
+    else if (entry && entry.status !== "ja-na-fila") {
+      motivo = "abertura-em-andamento";
+    }
+    if (motivo) {
+      const log = !entry || now - (entry.blockLogAt || 0) > 60000;
+      state[login] = {
+        at: entry && entry.at ? entry.at : now,
+        status: motivo,
+        tabId: entry && entry.tabId != null ? entry.tabId : null,
+        blockLogAt: log ? now : entry.blockLogAt,
+      };
+      return { blocked: motivo, log };
+    }
+    state[login] = { at: now, status: "abrindo", manual: !!manual };
+    return { blocked: null, log: false };
+  });
+}
+async function setOpeningStatus(login, status, tabId = null) {
+  await updateStorageObject("openingState", (state) => {
+    if (status === null) delete state[login];
+    else {
+      // Preserva o throttle do log de bloqueio entre transições.
+      const blockLogAt = state[login] && state[login].blockLogAt;
+      state[login] = { at: Date.now(), status, tabId,
+        ...(blockLogAt ? { blockLogAt } : {}) };
+    }
+  }).catch(() => {});
+}
+
 // Tenta abrir o canal no modo dele. Lurk respeita fila da janelinha (uma
 // por vez) e o limite de abas simultâneas; principal abre direto na
 // frente. Muta o objeto channel; quem chama salva.
@@ -1182,9 +1251,23 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
     return { status: "existing", tabId: existing.id };
   }
 
-  logEvent("abrir", { canal: channel.login, modo: effectiveMode, manual, chat: wantsChat });
+  // Trava por canal: já na fila, pré-carregando ou abertura em
+  // andamento = não reentra nem loga "abrir" de novo.
+  const guard = await openingGuard(channel.login, manual);
+  if (guard.blocked) {
+    channel.wantsOpen = true;
+    if (guard.log) {
+      logEvent("abertura-bloqueada", {
+        canal: channel.login, modo: effectiveMode, manual,
+        motivo: guard.blocked,
+      });
+    }
+    return { status: "queued", blocked: guard.blocked };
+  }
   if (effectiveMode === "main") {
+    logEvent("abrir", { canal: channel.login, modo: effectiveMode, manual, chat: wantsChat });
     const tab = await openMainTab(channel);
+    await setOpeningStatus(channel.login, null);
     channel.formerAssumedTabId = null;
     recordHistory("lurk", channel.login);
     return { status: "main", tabId: tab.id };
@@ -1196,6 +1279,11 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
     ).length;
     if (openCount >= settings.maxTabs) {
       channel.wantsOpen = true;
+      await setOpeningStatus(channel.login, null);
+      logEvent("abertura-bloqueada", {
+        canal: channel.login, modo: effectiveMode, manual,
+        motivo: "limite-abas",
+      });
       return { status: "limit" };
     }
   }
@@ -1212,11 +1300,24 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
         await chrome.storage.local.set({ preloadQueue: queue });
       }
       channel.wantsOpen = true;
+      await updateStorageObject("openingState", (state) => {
+        state[channel.login] = { at: Date.now(), status: "ja-na-fila",
+          blockLogAt: Date.now() };
+      }).catch(() => {});
+      logEvent("abertura-bloqueada", {
+        canal: channel.login, modo: effectiveMode, manual,
+        motivo: "fila-janelinha",
+      });
       return { status: "queued" };
     }
+    logEvent("abrir", { canal: channel.login, modo: effectiveMode, manual, chat: wantsChat });
     const tab = await openInPreloadWindow(channel, settings, { chat: wantsChat, openChat: manual });
-    if (tab === false) return { status: "mute-failed" };
+    if (tab === false) {
+      await setOpeningStatus(channel.login, null);
+      return { status: "mute-failed" };
+    }
     if (tab) {
+      await setOpeningStatus(channel.login, "pre-carregando", tab.id);
       channel.formerAssumedTabId = null;
       if (wantsChat) await queueChatMessage(tab.id, channel, settings);
       recordHistory("lurk", channel.login);
@@ -1226,7 +1327,9 @@ async function attemptOpen(channel, settings, channels, { manual = false } = {})
     // Sem janela principal utilizável: cai pro caminho direto.
   }
 
+  logEvent("abrir", { canal: channel.login, modo: effectiveMode, manual, chat: wantsChat });
   const tab = await openDirectTab(channel, settings, { chat: wantsChat, openChat: manual });
+  await setOpeningStatus(channel.login, null);
   if (tab === false) return { status: "mute-failed" };
   channel.formerAssumedTabId = null;
   if (wantsChat) await queueChatMessage(tab.id, channel, settings);
@@ -1268,6 +1371,9 @@ async function processQueue() {
       registerOpenResult(channel, result, next.manual);
       await saveChannels(data.channels);
       if (result.status === "limit") return;
+      // Janelinha ocupada de novo: para aqui sem apagar a fila
+      // regravada pelo attemptOpen (v3.7.8).
+      if (result.status === "queued") return;
       if (["preloading", "opened", "main"].includes(result.status)) return;
       // existing/mute-failed: tenta o próximo da fila.
     }
@@ -1300,6 +1406,7 @@ async function movePendingTabInner(tabId, { fromCheck = false } = {}) {
   const pending = stored.pendingMove;
   if (!pending || pending.tabId !== tabId) return false;
   await chrome.storage.local.set({ pendingMove: null });
+  await setOpeningStatus(pending.login, null);
 
   const data = await getData();
   let moved = false;
@@ -1433,14 +1540,21 @@ async function isBrowserFullscreen() {
   }
 }
 
-async function enqueueDeferred(login, attempts = 0) {
-  const stored = await chrome.storage.local.get("deferredQueue");
-  const queue = stored.deferredQueue || [];
-  if (!queue.some((item) => item.login === login)) {
-    queue.push({ login, queuedAt: Date.now(), attempts });
+let deferredQueueMutex = Promise.resolve();
+function enqueueDeferred(login, attempts = 0) {
+  // Serializado (v3.7.8): get/set concorrente duplicava a entrada
+  // do mesmo canal e o watcher disparava abertura repetida.
+  const run = async () => {
+    const stored = await chrome.storage.local.get("deferredQueue");
+    const queue = dedupeQueue(stored.deferredQueue);
+    if (!queue.some((item) => item.login === login)) {
+      queue.push({ login, queuedAt: Date.now(), attempts });
+    }
     await chrome.storage.local.set({ deferredQueue: queue });
-  }
-  ensureDeferredWatcher();
+    ensureDeferredWatcher();
+  };
+  deferredQueueMutex = deferredQueueMutex.then(run, run);
+  return deferredQueueMutex;
 }
 
 async function removeDeferred(login) {
@@ -1488,7 +1602,7 @@ function ensureDeferredWatcher() {
 async function dispatchDeferred() {
   await waitForCheck();
   const stored = await chrome.storage.local.get("deferredQueue");
-  const queue = [...(stored.deferredQueue || [])];
+  const queue = dedupeQueue(stored.deferredQueue);
   const next = queue.shift();
   if (!next) return;
   await chrome.storage.local.set({ deferredQueue: queue });

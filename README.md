@@ -423,3 +423,22 @@ que dentro da Twitch) e o retry de 10 minutos acontece sem aba
 esperando aberta. Se tu ativar a aba criada durante a varredura,
 ela vira tua e não fecha; aba de inventário que tu já tinha aberta
 continua nunca sendo fechada.
+
+## v3.7.8 — sem abertura repetida do mesmo canal
+
+Bug do log real de 27/12: um canal apareceu como "abrir" 7 vezes
+em 22 segundos. Na prática só 1 aba abriu — as outras tentativas
+aconteceram com a janelinha de pré-carregamento ocupada por outro
+canal: cada tentativa entrava na fila e logava "abrir" de novo,
+sem trava por canal.
+
+Agora existe uma trava de abertura por canal, guardada na extensão
+com horário: já na fila, pré-carregando ou com abertura em
+andamento, nenhuma tentativa nova reentra — ela registra
+`abertura-bloqueada` com o motivo (no máximo 1 vez por minuto por
+canal) e espera a vez. O log `abrir` só aparece quando a aba é
+criada de verdade. A fila de aberturas adiadas (fullscreen) também
+não aceita mais o mesmo canal duas vezes, nem com chamadas ao
+mesmo tempo, e entradas duplicadas antigas são limpas na leitura.
+Trava velha (mais de 2 minutos, ex.: o navegador dormiu no meio)
+expira sozinha e não prende o canal.
