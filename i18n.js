@@ -25,6 +25,7 @@ const LURKERINO_STRINGS = {
     suggestedChatMessage: "Oi, {canal}! Passando pra deixar o lurk 💜",
     chatMessageHint: "Desligada por padrão — o texto já vem escrito, é só alterar se quiser. Vale só pro modo 👀 Lurk. Em \"Só preencher\", quando a extensão abrir a live sozinha, ela digita esse texto na caixa do chat e tu envia manualmente quando quiser. Em \"Enviar automaticamente\", ela manda sozinha e confere se a mensagem apareceu no chat; se não der pra confirmar, ela não reenvia (pra não duplicar) e te avisa. Variáveis aceitas: {canal} e {nome} viram o nome do canal como aparece na Twitch; {login} vira o login do canal (o nome da URL, em minúsculas). Não manda quando tu abre na mão nem em aba que já estava aberta. A mensagem vai junto no backup.",
     paused: "Pausado",
+    stateLive: "AO VIVO", statePaused: "PAUSADO", stateUnknown: "SEM RESPOSTA", stateOffline: "OFFLINE", stateLoading: "VERIFICANDO",
     loadingPreload: "Carregando na janelinha…",
     waitingFullscreen: "Ao vivo · esperando sair do fullscreen pra abrir",
     queuedLurk: "Na fila pra abrir o lurk",
@@ -72,6 +73,13 @@ const LURKERINO_STRINGS = {
     listInField: "Lista no campo acima",
     backupExported:
       "Backup exportado com {count} {canal} e tuas configurações. 💾",
+    downloadStarting: "Baixando {filename} pra pasta Downloads…",
+    downloadFailed:
+      "Não consegui baixar {filename} ({error}). Nada foi salvo — tenta de novo.",
+    downloadUnconfirmed:
+      "O download de {filename} começou, mas não consegui confirmar que terminou — confere a pasta Downloads.",
+    downloadFallback:
+      "Tentei baixar {filename} pelo caminho alternativo, sem confirmação — confere a pasta Downloads.",
     backupInvalid: "Esse arquivo não parece um backup do Lurkerino.",
     backupInvalidJson:
       "Esse arquivo não parece um backup do Lurkerino (não é um JSON válido).",
@@ -190,6 +198,7 @@ const LURKERINO_STRINGS = {
     suggestedChatMessage: "Hi, {canal}! Just dropping by to lurk 💜",
     chatMessageHint: "Off by default — the text comes pre-filled, just change it if you want. Only for 👀 Lurk mode. In \"Fill only\", when the extension opens the stream by itself, it types this text into the chat box and you send it manually whenever you want. In \"Send automatically\", it sends by itself and checks the message appeared in chat; if it can't confirm, it won't resend (to avoid duplicates) and will let you know. Accepted variables: {canal} and {nome} become the channel name as shown on Twitch; {login} becomes the channel login (the URL name, lowercase). It does not send when you open manually or in a tab that was already open. The message goes along in the backup.",
     paused: "Paused",
+    stateLive: "LIVE", statePaused: "PAUSED", stateUnknown: "NO RESPONSE", stateOffline: "OFFLINE", stateLoading: "CHECKING",
     loadingPreload: "Loading in the little window…",
     waitingFullscreen: "Live · waiting to leave fullscreen to open",
     queuedLurk: "Queued to open the lurk",
@@ -236,6 +245,13 @@ const LURKERINO_STRINGS = {
     copyList: "Copy list",
     listInField: "List in the field above",
     backupExported: "Backup exported with {count} {canal} and your settings. 💾",
+    downloadStarting: "Downloading {filename} to your Downloads folder…",
+    downloadFailed:
+      "Couldn't download {filename} ({error}). Nothing was saved — try again.",
+    downloadUnconfirmed:
+      "The download of {filename} started, but I couldn't confirm it finished — check your Downloads folder.",
+    downloadFallback:
+      "I tried downloading {filename} the fallback way, with no confirmation — check your Downloads folder.",
     backupInvalid: "This file doesn't look like a Lurkerino backup.",
     backupInvalidJson:
       "This file doesn't look like a Lurkerino backup (not valid JSON).",
@@ -354,6 +370,7 @@ const LURKERINO_STRINGS = {
     suggestedChatMessage: "¡Hola, {canal}! Paso a dejar el lurk 💜",
     chatMessageHint: "Apagado por defecto — el texto ya viene escrito, solo cámbialo si quieres. Solo para el modo 👀 Lurk. En \"Solo rellenar\", cuando la extensión abre el directo sola, escribe este texto en la caja del chat y lo envías manualmente cuando quieras. En \"Enviar automáticamente\", lo manda sola y verifica que el mensaje apareció en el chat; si no puede confirmarlo, no lo reenvía (para no duplicarlo) y te avisa. Variables aceptadas: {canal} y {nome} se convierten en el nombre del canal como aparece en Twitch; {login} se convierte en el login del canal (el nombre de la URL, en minúsculas). No manda cuando abres a mano ni en una pestaña que ya estaba abierta. El mensaje va junto en la copia de seguridad.",
     paused: "Pausado",
+    stateLive: "EN VIVO", statePaused: "PAUSADO", stateUnknown: "SIN RESPUESTA", stateOffline: "SIN CONEXIÓN", stateLoading: "VERIFICANDO",
     loadingPreload: "Cargando en la ventanita…",
     waitingFullscreen: "En vivo · esperando salir de pantalla completa",
     queuedLurk: "En fila para abrir el lurk",
@@ -401,6 +418,13 @@ const LURKERINO_STRINGS = {
     listInField: "Lista en el campo de arriba",
     backupExported:
       "Backup exportado con {count} {canal} y tu configuración. 💾",
+    downloadStarting: "Descargando {filename} a tu carpeta Descargas…",
+    downloadFailed:
+      "No pude descargar {filename} ({error}). No se guardó nada — inténtalo de nuevo.",
+    downloadUnconfirmed:
+      "La descarga de {filename} empezó, pero no pude confirmar que terminó — revisa tu carpeta Descargas.",
+    downloadFallback:
+      "Intenté descargar {filename} por el camino alternativo, sin confirmación — revisa tu carpeta Descargas.",
     backupInvalid: "Este archivo no parece un backup de Lurkerino.",
     backupInvalidJson:
       "Este archivo no parece un backup de Lurkerino (no es un JSON válido).",

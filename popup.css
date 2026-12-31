@@ -1,13 +1,219 @@
+/* Lurkerino v3.8.3 — design moita (v3.8.2) + respiro nos cartões. Identidade da arte aprovada pelo
+   Bio (preguiça tan espiando entre duas moitas): fundo verde-floresta
+   profundo, superfícies de moita, folha clara na ação principal, tan
+   da preguiça como acento/título, contorno escuro grosso em tudo.
+   Tokens únicos, idênticos no popup e no painel (ver DESIGN.md).
+   Botão = folha: raio assimétrico, contorno 2px, sombra sólida
+   deslocada; hover sobe e clareia, active afunda, disabled apaga.
+   Estado sempre cor + forma + rótulo. */
+:root {
+  --bg: #00261c;
+  --bg-deep: #001a13;
+  --surface: #0b3724;
+  --surface-deep: #05221a;
+  --surface-hover: #123f2a;
+  --bush: #325f32;
+  --bush-light: #607342;
+  --leaf: #71904c;
+  --leaf-light: #a9c47e;
+  --border: #1e4a33;
+  --border-strong: #4a7a4e;
+  --ink: #f2ead8;
+  --title: #e3bc8a;
+  --muted: #c4d2b8;
+  --faint: #a8bfa0;
+  --primary: #71904c;
+  --primary-hover: #86a75c;
+  --primary-ink: #a9c47e;
+  --on-primary: #0a2115;
+  --secondary: #325f32;
+  --secondary-hover: #3d6d3a;
+  --on-secondary: #f0eedd;
+  --accent: #d3a977;
+  --accent-hover: #e0ba8c;
+  --on-accent: #2e1c0e;
+  --brown: #583926;
+  --outline: #04170f;
+  --live: #e91916;
+  --on-live: #ffffff;
+  --attention: #f5a623;
+  --on-attention: #08130d;
+  --danger: #5a2a22;
+  --danger-ink: #ffc4a8;
+  --focus: #e3bc8a;
+  --shadow: #04170f;
+  --font: "Segoe UI", system-ui, sans-serif;
+  --fs-xs: 11px;
+  --fs-sm: 12.5px;
+  --fs-md: 14px;
+  --fs-lg: 18px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --leaf-radius: 18px 5px 18px 5px;
+  --leaf-radius-mirror: 5px 18px 5px 18px;
+  --leaf-radius-sm: 12px 4px 12px 4px;
+  --leaf-radius-sm-mirror: 4px 12px 4px 12px;
+  --card-radius: 22px 8px 22px 8px;
+  --card-radius-mirror: 8px 22px 8px 22px;
+  --space-sm: 8px;
+  --space-md: 14px;
+}
+
+/* Botões-folha: a assinatura da moita. Primário folha clara apontando
+   pra direita; secundário moita espelhado; mini proporcional. */
+button {
+  font-family: inherit;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 var(--outline);
+  transition: transform 0.12s ease, background 0.12s ease,
+    box-shadow 0.12s ease;
+}
+button:hover:not(:disabled) {
+  background: var(--primary-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 var(--outline);
+}
+button:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--outline);
+}
+button:disabled {
+  opacity: 0.45;
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+button.secondary {
+  background: var(--secondary);
+  color: var(--on-secondary);
+  border-radius: var(--leaf-radius-mirror);
+}
+button.secondary:hover:not(:disabled) { background: var(--secondary-hover); }
+button.mini {
+  border-radius: var(--leaf-radius-sm-mirror);
+  box-shadow: 2px 2px 0 var(--outline);
+}
+button.mini:hover:not(:disabled) { box-shadow: 3px 3px 0 var(--outline); }
+button.mini:active:not(:disabled) { box-shadow: 1px 1px 0 var(--outline); }
+
+/* Campos coerentes com a folha: fundo fundo, contorno forte, raio
+   espelhado; foco acende em tan (o olho aberto da preguiça). */
+input[type="text"], input[type="search"], input[type="number"],
+input[type="time"], select {
+  border: 2px solid var(--border-strong);
+  border-radius: var(--leaf-radius-sm-mirror);
+  background: var(--surface-deep);
+  color: var(--ink);
+  font-family: inherit;
+}
+input::placeholder { color: var(--faint); }
+input[type="text"]:focus, input[type="search"]:focus,
+input[type="number"]:focus, input[type="time"]:focus, select:focus {
+  border-color: var(--accent);
+}
+
+/* Selo de estado: cor + forma (::before) + rótulo em texto. */
+.state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 2px 8px;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius-sm);
+  background: var(--surface-deep);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.state-badge::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  box-sizing: border-box;
+}
+/* ao vivo: círculo cheio */
+.state-badge.state-live { background: var(--live); border-color: var(--outline); color: var(--on-live); }
+.state-badge.state-live::before { border-radius: 50%; background: var(--on-live); }
+/* offline: círculo vazado */
+.state-badge.state-offline::before { border-radius: 50%; border: 2px solid var(--faint); }
+/* pausado: duas barras */
+.state-badge.state-paused::before { width: 9px; border-left: 3px solid var(--muted); border-right: 3px solid var(--muted); }
+/* sem resposta: losango vazado tracejado */
+.state-badge.state-unknown { border-color: var(--attention); color: var(--attention); }
+.state-badge.state-unknown::before { border: 2px dashed var(--attention); transform: rotate(45deg) scale(0.85); }
+/* verificando/carregando: arco aberto */
+.state-badge.state-loading { color: var(--attention); }
+.state-badge.state-loading::before { border-radius: 50%; border: 2px solid var(--attention); border-top-color: transparent; }
+
+/* Olho da preguiça no resumo: aberto (tan com pupila) = monitorando;
+   fechado (risco) = desligado. O texto do resumo diz o mesmo. */
+#summary::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 7px;
+  border-radius: 50%;
+  border: 2px solid var(--outline);
+  box-sizing: border-box;
+  background: radial-gradient(circle at 62% 42%, #ffffff 0 1.6px,
+    var(--outline) 1.7px 3.4px, var(--accent) 3.5px);
+  vertical-align: baseline;
+}
+body.monitoring-off #summary::before {
+  width: 11px;
+  height: 0;
+  border: 0;
+  border-top: 3px solid var(--faint);
+  border-radius: 3px;
+  background: none;
+  vertical-align: middle;
+}
+
+input[type="checkbox"] { accent-color: var(--primary); }
+input[type="range"] { accent-color: var(--primary); }
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+  button:hover:not(:disabled), button:active:not(:disabled) {
+    transform: none;
+  }
+}
+
 * { box-sizing: border-box; }
 
+
 body {
-  width: 360px;
+  width: 400px;
   margin: 0;
-  padding: 14px;
-  font-family: "Segoe UI", system-ui, sans-serif;
+  padding: 12px;
+  font-family: var(--font);
   font-size: 14px;
-  color: #ece7f5;
-  background: linear-gradient(160deg, #1a1226, #100b1a);
+  color: var(--ink);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 90px 46px at 8% -2%, rgba(113, 144, 76, 0.16) 60%, transparent 61%),
+    radial-gradient(ellipse 70px 40px at 96% 4%, rgba(96, 115, 66, 0.15) 60%, transparent 61%),
+    radial-gradient(ellipse 110px 54px at 102% 98%, rgba(50, 95, 50, 0.22) 60%, transparent 61%),
+    radial-gradient(ellipse 80px 44px at -4% 102%, rgba(11, 55, 36, 0.55) 60%, transparent 61%),
+    radial-gradient(ellipse 34px 18px at 82% 88%, rgba(169, 196, 126, 0.07) 60%, transparent 61%),
+    radial-gradient(ellipse 28px 15px at 14% 78%, rgba(169, 196, 126, 0.06) 60%, transparent 61%);
+  background-attachment: fixed;
 }
 
 header {
@@ -17,7 +223,13 @@ header {
   margin-bottom: 12px;
 }
 
-header img { width: 40px; height: 40px; }
+header img {
+  width: 44px;
+  height: 44px;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius-sm);
+  box-shadow: 3px 3px 0 var(--outline);
+}
 
 .header-text { flex: 1; min-width: 0; }
 
@@ -25,13 +237,13 @@ h1 {
   margin: 0;
   font-size: 18px;
   letter-spacing: 0.4px;
-  color: #d9c8ff;
+  color: var(--title);
 }
 
 #summary {
   margin: 2px 0 0;
   font-size: 12.5px;
-  color: #a794c4;
+  color: var(--muted);
 }
 
 #addForm {
@@ -44,32 +256,10 @@ h1 {
   flex: 1;
   min-width: 0;
   padding: 8px 10px;
-  border: 1px solid #3a2b55;
-  border-radius: 7px;
-  background: #1e1533;
-  color: #ece7f5;
   font-size: 14px;
 }
 
-button {
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 7px;
-  background: #9146ff;
-  color: #fff;
-  font-size: 13.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-button:hover { background: #7d33e8; }
-
-button.secondary {
-  background: #2a1e45;
-  color: #d9c8ff;
-}
-
-button.secondary:hover { background: #37285c; }
+button { padding: 8px 13px; font-size: 13.5px; }
 
 button.wide { width: 100%; margin-top: 10px; }
 
@@ -77,20 +267,23 @@ button.wide { width: 100%; margin-top: 10px; }
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 320px;
+  max-height: 360px;
   overflow-y: auto;
 }
 
 .channel {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 9px;
-  padding: 8px 6px;
-  border-radius: 8px;
+  gap: 7px 10px;
+  padding: 9px 10px;
+  margin-bottom: 7px;
+  border-radius: var(--card-radius);
+  background: rgba(11, 55, 36, 0.55);
 }
 
-.channel:hover { background: #1e1533; }
-.channel.paused { opacity: 0.8; }
+.channel:hover { background: var(--surface); }
+.channel.paused .channel-text small { color: var(--faint); }
 
 .avatar {
   width: 34px;
@@ -99,15 +292,15 @@ button.wide { width: 100%; margin-top: 10px; }
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  color: #fff;
+  border-radius: 16px 6px 16px 6px;
+  color: var(--on-live);
   font-weight: 700;
   font-size: 15px;
 }
 
-.avatar { border: 2px solid transparent; box-sizing: border-box; }
-.avatar.live { border-color: #e91916; box-shadow: 0 0 7px #e91916; }
-.avatar.unknown { border-color: #f5a623; border-style: dashed; }
+.avatar { border: 2px solid var(--outline); box-sizing: border-box; }
+.avatar.live { border-color: var(--live); border-width: 3px; }
+.avatar.unknown { border-color: var(--attention); border-style: dashed; }
 .avatar-wrap { position: relative; flex: none; }
 .avatar-wrap:hover::after,
 .avatar-wrap:focus-visible::after {
@@ -118,68 +311,86 @@ button.wide { width: 100%; margin-top: 10px; }
   transform: translateY(-50%);
   z-index: 20;
   padding: 4px 8px;
-  border-radius: 6px;
-  background: #0d0918;
-  color: #fff;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius-sm);
+  background: var(--surface-deep);
+  color: var(--ink);
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0,0,0,.45);
+  box-shadow: 3px 3px 0 var(--outline);
 }
 
 .channel-text {
-  flex: 1;
+  flex: 1 1 170px;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
 }
 
 
 .channel-text small {
-  display: block;
-  color: #a794c4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  max-width: 100%;
+  color: var(--muted);
   font-size: 12px;
-  white-space: nowrap;
+  line-height: 1.35;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
-  flex: none;
+  flex: 1 1 100%;
+  min-width: 0;
 }
 
 button.mini {
-  padding: 5px 9px;
-  font-size: 12.5px;
-  background: #2a1e45;
-  color: #d9c8ff;
+  padding: 5px 10px;
+  font-size: var(--fs-sm);
+  background: var(--secondary);
+  color: var(--on-secondary);
 }
-
-button.mini:hover { background: #37285c; }
-button.mini.danger { padding: 5px 8px; }
-button.mini.danger:hover { background: #5c1f2e; color: #ffb3c1; }
+button.mini:hover:not(:disabled) { background: var(--secondary-hover); }
+button.mini.danger { padding: 5px 9px; }
+button.mini.danger:hover:not(:disabled) { background: var(--danger); color: var(--danger-ink); }
 
 .empty {
-  margin: 8px 2px;
-  color: #a794c4;
+  margin: 8px 0;
+  padding: 12px;
+  border: 2px dashed var(--bush);
+  border-radius: var(--card-radius);
+  background: var(--surface-deep);
+  color: var(--muted);
   line-height: 1.45;
   font-size: 13px;
 }
 
 details {
-  margin-top: 10px;
-  border-top: 1px solid #2e2149;
-  padding-top: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 2px solid var(--outline);
+  border-radius: var(--card-radius-mirror);
+  background: var(--surface);
+  box-shadow: 3px 3px 0 var(--outline);
 }
 
 summary {
   cursor: pointer;
-  color: #d9c8ff;
-  font-weight: 600;
+  color: var(--title);
+  font-weight: 700;
   font-size: 13.5px;
 }
+summary::marker { color: var(--leaf-light); }
 
 .row {
   display: flex;
@@ -199,44 +410,37 @@ summary {
   width: 64px;
   margin-left: auto;
   padding: 5px 7px;
-  border: 1px solid #3a2b55;
-  border-radius: 6px;
-  background: #1e1533;
-  color: #ece7f5;
 }
 
 .hint {
   margin: 10px 0 0;
   font-size: 12px;
   line-height: 1.4;
-  color: #b3a1d9;
+  color: var(--muted);
 }
 
 .row select {
   margin-left: auto;
   padding: 5px 7px;
-  border: 1px solid #3a2b55;
-  border-radius: 6px;
-  background: #1e1533;
-  color: #ece7f5;
   font-size: 13px;
+  max-width: 58%;
 }
 
 button.mini.mode { padding: 5px 7px; }
 
 .interval { padding: 6px 0 2px; }
 .interval .row { padding-bottom: 2px; }
-.interval strong { margin-left: auto; color: #c9a7ff; }
+.interval strong { margin-left: auto; color: var(--accent); }
 .interval input[type="range"] {
   width: 100%;
-  accent-color: #9146ff;
+  accent-color: var(--primary);
   margin: 2px 0 0;
 }
 .interval-ends {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
-  color: #8d7bb3;
+  color: var(--faint);
 }
 
 .avatar { position: relative; overflow: hidden; }
@@ -253,10 +457,6 @@ button.mini.mode { padding: 5px 7px; }
   box-sizing: border-box;
   margin: 2px 0 8px;
   padding: 8px 10px;
-  border: 1px solid #3a2b55;
-  border-radius: 7px;
-  background: #150e26;
-  color: #ece7f5;
   font-size: 13.5px;
 }
 
@@ -267,6 +467,7 @@ button.mini.mode { padding: 5px 7px; }
   margin-top: 10px;
 }
 .backup-actions button { flex: 1; font-size: 12px; padding: 7px 4px; }
+.backup-actions button:nth-of-type(odd) { border-radius: var(--leaf-radius-sm); }
 #backupStatus { min-height: 1.2em; white-space: pre-line; }
 
 /* Recolhido (Vivaldi): só o cabeçalho aparece. Regra invertida
@@ -274,4 +475,19 @@ button.mini.mode { padding: 5px 7px; }
 body.collapsed > :not(header) { display: none !important; }
 body.collapsed { min-height: 0; }
 
-:focus-visible { outline: 2px solid #a970ff; outline-offset: 2px; }
+
+/* Selo de estado acima do detalhe, sem apertar as ações. Canal ao
+   vivo ganha contorno grosso + faixa vermelha; sem resposta, tracejado. */
+.channel-text .state-badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.channel { border: 2px solid transparent; }
+.channel:has(.state-live) {
+  border-color: var(--outline);
+  border-left: 5px solid var(--live);
+  background: var(--surface);
+  box-shadow: 3px 3px 0 var(--outline);
+}
+.channel:has(.state-unknown) { border: 2px dashed var(--attention); }

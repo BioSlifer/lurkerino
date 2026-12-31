@@ -16,6 +16,7 @@ function render(state) {
   const focusKey = document.activeElement &&
     document.activeElement.dataset.focusKey;
   els.summary.textContent = summaryText(state);
+  document.body.classList.toggle("monitoring-off", !state.settings.enabled);
   renderSettings(state);
   const rewardsEl = document.getElementById("rewardsSummary");
   if (rewardsEl) {
@@ -45,8 +46,8 @@ function render(state) {
     text.className = "channel-text";
     const status = document.createElement("small");
     status.textContent = info.text;
-    status.title = channelName(channel);
-    text.append(status);
+    status.title = channelName(channel) + " — " + info.text;
+    text.append(makeStateBadge(info), status);
     const avatarWrap = document.createElement("span");
     avatarWrap.className = "avatar-wrap";
     avatarWrap.dataset.name = channelName(channel);

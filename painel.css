@@ -1,12 +1,218 @@
+/* Lurkerino v3.8.3 — design moita (v3.8.2) + respiro nos cartões. Identidade da arte aprovada pelo
+   Bio (preguiça tan espiando entre duas moitas): fundo verde-floresta
+   profundo, superfícies de moita, folha clara na ação principal, tan
+   da preguiça como acento/título, contorno escuro grosso em tudo.
+   Tokens únicos, idênticos no popup e no painel (ver DESIGN.md).
+   Botão = folha: raio assimétrico, contorno 2px, sombra sólida
+   deslocada; hover sobe e clareia, active afunda, disabled apaga.
+   Estado sempre cor + forma + rótulo. */
+:root {
+  --bg: #00261c;
+  --bg-deep: #001a13;
+  --surface: #0b3724;
+  --surface-deep: #05221a;
+  --surface-hover: #123f2a;
+  --bush: #325f32;
+  --bush-light: #607342;
+  --leaf: #71904c;
+  --leaf-light: #a9c47e;
+  --border: #1e4a33;
+  --border-strong: #4a7a4e;
+  --ink: #f2ead8;
+  --title: #e3bc8a;
+  --muted: #c4d2b8;
+  --faint: #a8bfa0;
+  --primary: #71904c;
+  --primary-hover: #86a75c;
+  --primary-ink: #a9c47e;
+  --on-primary: #0a2115;
+  --secondary: #325f32;
+  --secondary-hover: #3d6d3a;
+  --on-secondary: #f0eedd;
+  --accent: #d3a977;
+  --accent-hover: #e0ba8c;
+  --on-accent: #2e1c0e;
+  --brown: #583926;
+  --outline: #04170f;
+  --live: #e91916;
+  --on-live: #ffffff;
+  --attention: #f5a623;
+  --on-attention: #08130d;
+  --danger: #5a2a22;
+  --danger-ink: #ffc4a8;
+  --focus: #e3bc8a;
+  --shadow: #04170f;
+  --font: "Segoe UI", system-ui, sans-serif;
+  --fs-xs: 11px;
+  --fs-sm: 12.5px;
+  --fs-md: 14px;
+  --fs-lg: 18px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --leaf-radius: 18px 5px 18px 5px;
+  --leaf-radius-mirror: 5px 18px 5px 18px;
+  --leaf-radius-sm: 12px 4px 12px 4px;
+  --leaf-radius-sm-mirror: 4px 12px 4px 12px;
+  --card-radius: 22px 8px 22px 8px;
+  --card-radius-mirror: 8px 22px 8px 22px;
+  --space-sm: 8px;
+  --space-md: 14px;
+}
+
+/* Botões-folha: a assinatura da moita. Primário folha clara apontando
+   pra direita; secundário moita espelhado; mini proporcional. */
+button {
+  font-family: inherit;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 var(--outline);
+  transition: transform 0.12s ease, background 0.12s ease,
+    box-shadow 0.12s ease;
+}
+button:hover:not(:disabled) {
+  background: var(--primary-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 var(--outline);
+}
+button:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--outline);
+}
+button:disabled {
+  opacity: 0.45;
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+button.secondary {
+  background: var(--secondary);
+  color: var(--on-secondary);
+  border-radius: var(--leaf-radius-mirror);
+}
+button.secondary:hover:not(:disabled) { background: var(--secondary-hover); }
+button.mini {
+  border-radius: var(--leaf-radius-sm-mirror);
+  box-shadow: 2px 2px 0 var(--outline);
+}
+button.mini:hover:not(:disabled) { box-shadow: 3px 3px 0 var(--outline); }
+button.mini:active:not(:disabled) { box-shadow: 1px 1px 0 var(--outline); }
+
+/* Campos coerentes com a folha: fundo fundo, contorno forte, raio
+   espelhado; foco acende em tan (o olho aberto da preguiça). */
+input[type="text"], input[type="search"], input[type="number"],
+input[type="time"], select {
+  border: 2px solid var(--border-strong);
+  border-radius: var(--leaf-radius-sm-mirror);
+  background: var(--surface-deep);
+  color: var(--ink);
+  font-family: inherit;
+}
+input::placeholder { color: var(--faint); }
+input[type="text"]:focus, input[type="search"]:focus,
+input[type="number"]:focus, input[type="time"]:focus, select:focus {
+  border-color: var(--accent);
+}
+
+/* Selo de estado: cor + forma (::before) + rótulo em texto. */
+.state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 2px 8px;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius-sm);
+  background: var(--surface-deep);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.state-badge::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  box-sizing: border-box;
+}
+/* ao vivo: círculo cheio */
+.state-badge.state-live { background: var(--live); border-color: var(--outline); color: var(--on-live); }
+.state-badge.state-live::before { border-radius: 50%; background: var(--on-live); }
+/* offline: círculo vazado */
+.state-badge.state-offline::before { border-radius: 50%; border: 2px solid var(--faint); }
+/* pausado: duas barras */
+.state-badge.state-paused::before { width: 9px; border-left: 3px solid var(--muted); border-right: 3px solid var(--muted); }
+/* sem resposta: losango vazado tracejado */
+.state-badge.state-unknown { border-color: var(--attention); color: var(--attention); }
+.state-badge.state-unknown::before { border: 2px dashed var(--attention); transform: rotate(45deg) scale(0.85); }
+/* verificando/carregando: arco aberto */
+.state-badge.state-loading { color: var(--attention); }
+.state-badge.state-loading::before { border-radius: 50%; border: 2px solid var(--attention); border-top-color: transparent; }
+
+/* Olho da preguiça no resumo: aberto (tan com pupila) = monitorando;
+   fechado (risco) = desligado. O texto do resumo diz o mesmo. */
+#summary::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 7px;
+  border-radius: 50%;
+  border: 2px solid var(--outline);
+  box-sizing: border-box;
+  background: radial-gradient(circle at 62% 42%, #ffffff 0 1.6px,
+    var(--outline) 1.7px 3.4px, var(--accent) 3.5px);
+  vertical-align: baseline;
+}
+body.monitoring-off #summary::before {
+  width: 11px;
+  height: 0;
+  border: 0;
+  border-top: 3px solid var(--faint);
+  border-radius: 3px;
+  background: none;
+  vertical-align: middle;
+}
+
+input[type="checkbox"] { accent-color: var(--primary); }
+input[type="range"] { accent-color: var(--primary); }
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+  button:hover:not(:disabled), button:active:not(:disabled) {
+    transform: none;
+  }
+}
+
 * { box-sizing: border-box; }
+
 
 body {
   margin: 0;
-  font-family: "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font);
   font-size: 15px;
-  color: #ece7f5;
-  background: linear-gradient(160deg, #1a1226, #0d0916);
+  color: var(--ink);
   min-height: 100vh;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 220px 110px at 4% -4%, rgba(113, 144, 76, 0.15) 60%, transparent 61%),
+    radial-gradient(ellipse 180px 96px at 98% 2%, rgba(96, 115, 66, 0.14) 60%, transparent 61%),
+    radial-gradient(ellipse 260px 130px at 104% 96%, rgba(50, 95, 50, 0.2) 60%, transparent 61%),
+    radial-gradient(ellipse 200px 104px at -6% 104%, rgba(11, 55, 36, 0.5) 60%, transparent 61%),
+    radial-gradient(ellipse 64px 34px at 88% 72%, rgba(169, 196, 126, 0.06) 60%, transparent 61%),
+    radial-gradient(ellipse 52px 28px at 8% 58%, rgba(169, 196, 126, 0.05) 60%, transparent 61%);
+  background-attachment: fixed;
 }
 
 main {
@@ -22,26 +228,45 @@ header {
   margin-bottom: 24px;
 }
 
-header img { width: 64px; height: 64px; }
+header img {
+  width: 68px;
+  height: 68px;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius);
+  box-shadow: 4px 4px 0 var(--outline);
+}
 header div { flex: 1; }
 
 h1 {
   margin: 0;
   font-size: 32px;
   letter-spacing: 0.5px;
-  color: #d9c8ff;
+  color: var(--title);
 }
 
 #summary {
   margin: 4px 0 0;
-  color: #a794c4;
+  color: var(--muted);
 }
 
 h2 {
   margin: 0 0 14px;
   font-size: 18px;
-  color: #d9c8ff;
+  color: var(--title);
 }
+/* Folhinha antes do título de seção: a moita marcando o caminho. */
+h2::before {
+  content: "";
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  margin-right: 9px;
+  border: 2px solid var(--outline);
+  border-radius: 12px 3px 12px 3px;
+  background: var(--leaf);
+  vertical-align: -2px;
+}
+h3 { color: var(--title); }
 
 .section-title { margin: 26px 0 14px; }
 
@@ -55,12 +280,16 @@ h2 {
 .section-head button { margin-top: 12px; }
 
 .card {
-  background: rgba(30, 21, 51, 0.65);
-  border: 1px solid #2e2149;
-  border-radius: 14px;
+  background:
+    radial-gradient(ellipse 120px 60px at 102% -6%, rgba(113, 144, 76, 0.13) 60%, transparent 61%),
+    var(--surface);
+  border: 2px solid var(--outline);
+  border-radius: var(--card-radius);
+  box-shadow: 4px 4px 0 var(--outline);
   padding: 18px;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
 }
+.card:nth-of-type(even) { border-radius: var(--card-radius-mirror); }
 
 #addForm {
   display: flex;
@@ -71,45 +300,24 @@ h2 {
   flex: 1;
   min-width: 0;
   padding: 11px 13px;
-  border: 1px solid #3a2b55;
-  border-radius: 9px;
-  background: #150e26;
-  color: #ece7f5;
   font-size: 15px;
 }
 
-button {
-  padding: 10px 16px;
-  border: 0;
-  border-radius: 9px;
-  background: #9146ff;
-  color: #fff;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-button:hover { background: #7d33e8; }
-
-button.secondary {
-  background: #2a1e45;
-  color: #d9c8ff;
-}
-
-button.secondary:hover { background: #37285c; }
+button { padding: 10px 17px; font-size: 14px; }
 
 .hint {
   margin: 10px 0 0;
-  color: #b3a1d9;
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.5;
 }
 
 code {
-  background: #150e26;
-  padding: 1px 6px;
-  border-radius: 5px;
-  color: #d9c8ff;
+  background: var(--surface-deep);
+  border: 1px solid var(--border);
+  padding: 1px 7px;
+  border-radius: var(--leaf-radius-sm-mirror);
+  color: var(--accent);
 }
 
 #channelGrid {
@@ -119,23 +327,28 @@ code {
 }
 
 .channel-card {
-  background: rgba(30, 21, 51, 0.65);
-  border: 1px solid #2e2149;
-  border-radius: 14px;
+  background:
+    radial-gradient(ellipse 100px 52px at 104% -8%, rgba(113, 144, 76, 0.12) 60%, transparent 61%),
+    var(--surface);
+  border: 2px solid var(--outline);
+  border-radius: var(--card-radius);
+  box-shadow: 4px 4px 0 var(--outline);
   padding: 16px;
 }
+.channel-card:nth-child(even) { border-radius: var(--card-radius-mirror); }
 
 .channel-card.live {
-  border-color: #e91916;
-  box-shadow: 0 0 0 1px rgba(233, 25, 22, 0.35), 0 6px 24px rgba(233, 25, 22, 0.12);
+  border-left: 6px solid var(--live);
 }
 
-.channel-card.paused { opacity: 0.8; }
+.channel-card.paused { border-style: dashed; border-color: var(--border-strong); box-shadow: none; }
+.channel-card.paused .channel-text strong { color: var(--muted); }
 
 .channel-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 11px;
+  gap: 8px 11px;
 }
 
 .avatar {
@@ -145,8 +358,9 @@ code {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  color: #fff;
+  border: 2px solid var(--outline);
+  border-radius: 16px 6px 16px 6px;
+  color: var(--on-live);
   font-weight: 700;
 }
 
@@ -161,35 +375,51 @@ code {
   height: 10px;
   flex: none;
   border-radius: 50%;
-  background: #6b5b8a;
+  background: var(--faint);
 }
 
-.dot.live { background: #e91916; box-shadow: 0 0 7px #e91916; }
-.dot.loading { background: #f5a623; }
-.dot.unknown { background: transparent; border: 2px dashed #f5a623; box-sizing: border-box; }
-.channel-card.unknown { outline: 1px dashed #f5a623; }
-.dot.paused { background: #4a3d66; }
+.dot.live { background: var(--live); }
+.dot.loading { background: transparent; border: 2px solid var(--attention); border-top-color: transparent; box-sizing: border-box; }
+.dot.unknown { background: transparent; border: 2px dashed var(--attention); box-sizing: border-box; border-radius: 2px; transform: rotate(45deg) scale(0.85); }
+.channel-card.unknown { border: 2px dashed var(--attention); box-shadow: none; }
+.dot.paused { background: var(--faint); border-radius: 2px; }
+.dot.offline { background: transparent; border: 2px solid var(--faint); box-sizing: border-box; }
 
-.channel-text { min-width: 0; }
+.channel-text { flex: 1 1 150px; min-width: 0; }
 
 .channel-text strong {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   font-size: 17px;
-  white-space: nowrap;
+  line-height: 1.25;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .channel-text small {
-  display: block;
-  color: #a794c4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--muted);
   margin-top: 2px;
+  line-height: 1.35;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .meta {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   margin: 12px 0 0;
-  color: #b3a1d9;
+  color: var(--muted);
   font-size: 12.5px;
+  line-height: 1.4;
+  overflow: hidden;
 }
 
 .actions {
@@ -210,7 +440,7 @@ code {
   gap: 10px;
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid #2e2149;
+  border-top: 1px solid var(--border);
 }
 
 .channel-footer .pause { min-width: 0; }
@@ -219,10 +449,6 @@ code {
   width: 100%;
   min-width: 0;
   padding: 8px 9px;
-  border: 1px solid #3a2b55;
-  border-radius: 8px;
-  background: #150e26;
-  color: #ece7f5;
   font-size: 13.5px;
 }
 
@@ -259,18 +485,28 @@ code {
 
 button.danger-link {
   background: none;
-  color: #ff8fa3;
-  padding: 6px 4px;
+  border: 0;
+  border-radius: var(--leaf-radius-sm-mirror);
+  box-shadow: none;
+  color: var(--danger-ink);
+  padding: 6px 6px;
 }
 
-button.danger-link:hover {
-  background: none;
-  color: #ffb3c1;
+button.danger-link:hover:not(:disabled) {
+  background: var(--danger);
+  box-shadow: none;
+  transform: none;
+  color: var(--danger-ink);
   text-decoration: underline;
 }
+button.danger-link:active:not(:disabled) { transform: none; box-shadow: none; }
 
 .empty {
-  color: #a794c4;
+  padding: 14px;
+  border: 2px dashed var(--bush);
+  border-radius: var(--card-radius);
+  background: var(--surface-deep);
+  color: var(--muted);
   line-height: 1.55;
 }
 
@@ -291,10 +527,6 @@ button.danger-link:hover {
   width: 72px;
   margin-left: auto;
   padding: 7px 9px;
-  border: 1px solid #3a2b55;
-  border-radius: 7px;
-  background: #150e26;
-  color: #ece7f5;
   font-size: 14px;
 }
 
@@ -302,64 +534,75 @@ button.danger-link:hover {
   margin: 0;
   padding-left: 22px;
   line-height: 1.65;
-  color: #cfc4e6;
+  color: var(--ink);
 }
 
 .mode-switch {
   display: flex;
   gap: 0;
   margin-top: 14px;
-  border: 1px solid #3a2b55;
-  border-radius: 9px;
+  border: 2px solid var(--outline);
+  border-radius: var(--leaf-radius-sm);
+  box-shadow: 3px 3px 0 var(--outline);
   overflow: hidden;
 }
 
 .mode-switch button {
   flex: 1;
+  border: 0;
   border-radius: 0;
-  background: #150e26;
-  color: #a794c4;
-  padding: 8px 6px;
+  box-shadow: none;
+  background: var(--surface-deep);
+  color: var(--muted);
+  padding: 9px 6px;
   font-size: 13px;
+  font-weight: 600;
 }
+.mode-switch button + button { border-left: 2px solid var(--outline); }
 
-.mode-switch button:hover { background: #1e1533; }
+.mode-switch button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink);
+  transform: none;
+  box-shadow: none;
+}
+.mode-switch button:active:not(:disabled) { transform: none; box-shadow: none; }
 
+/* Modo ativo = tan da preguiça: é onde o olho dela está. */
 .mode-switch button.active {
-  background: #9146ff;
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 800;
 }
+.mode-switch button.active:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-accent); }
 
 .row select {
   margin-left: auto;
   padding: 7px 9px;
-  border: 1px solid #3a2b55;
-  border-radius: 7px;
-  background: #150e26;
-  color: #ece7f5;
   font-size: 14px;
+  max-width: 62%;
 }
 
 .interval { padding: 6px 0 2px; }
 .interval .row { padding-bottom: 2px; }
-.interval strong { margin-left: auto; color: #c9a7ff; }
+.interval strong { margin-left: auto; color: var(--accent); }
 .interval input[type="range"] {
   width: 100%;
-  accent-color: #9146ff;
+  accent-color: var(--primary);
   margin: 2px 0 0;
 }
 .interval-ends {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
-  color: #8d7bb3;
+  color: var(--faint);
 }
 
 .interval .hint {
   margin: 6px 0 4px;
   font-size: 12.5px;
   line-height: 1.45;
-  color: #a794c4;
+  color: var(--muted);
 }
 
 .backup-actions {
@@ -385,18 +628,26 @@ button.danger-link:hover {
   box-sizing: border-box;
   margin: 2px 0 8px;
   padding: 8px 10px;
-  border: 1px solid #3a2b55;
-  border-radius: 7px;
-  background: #150e26;
-  color: #ece7f5;
   font-size: 13.5px;
 }
 
-:focus-visible { outline: 2px solid #a970ff; outline-offset: 2px; }
 
 #channelSearch, #channelFilter, #quietStart, #quietEnd {
-  background: #241a3d; color: #f2eefc;
-  border: 1px solid #4a3673; border-radius: 8px; padding: 6px 8px;
+  padding: 8px 10px;
+  font-size: 14px;
 }
+#channelSearch { flex: 1; min-width: 0; }
+.backup-actions button:nth-of-type(odd) { border-radius: var(--leaf-radius-sm); }
+.backup-actions button.secondary:nth-of-type(odd) { border-radius: var(--leaf-radius-sm-mirror); }
 #historyList { padding-left: 18px; }
 #logStats { white-space: pre-wrap; }
+
+/* Selo de estado no canto do cartão */
+.channel-top .channel-text { flex: 1; }
+.channel-top .state-badge {
+  margin-left: auto;
+  align-self: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

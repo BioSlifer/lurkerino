@@ -20,6 +20,7 @@ function render(state, { dashboard = true } = {}) {
   const focusKey = document.activeElement &&
     document.activeElement.dataset.focusKey;
   els.summary.textContent = summaryText(state);
+  document.body.classList.toggle("monitoring-off", !state.settings.enabled);
   renderSettings(state);
   els.empty.hidden = state.channels.length > 0;
   els.grid.replaceChildren();
@@ -63,11 +64,12 @@ function render(state, { dashboard = true } = {}) {
     text.className = "channel-text";
     const name = document.createElement("strong");
     name.textContent = channelName(channel);
-    name.title = channel.login;
+    name.title = channelName(channel) + " (" + channel.login + ")";
     const status = document.createElement("small");
     status.textContent = info.text;
+    status.title = channelName(channel) + " — " + info.text;
     text.append(name, status);
-    top.append(makeAvatar(channel, "big"), dot, text);
+    top.append(makeAvatar(channel, "big"), dot, text, makeStateBadge(info));
 
     const meta = document.createElement("p");
     meta.className = "meta";
@@ -76,6 +78,7 @@ function render(state, { dashboard = true } = {}) {
          channel.streamViewers != null ? channel.streamViewers + " " + t("viewers") : null]
           .filter(Boolean).join(" · ")
       : "";
+    meta.title = streamInfo || "";
     meta.textContent = (streamInfo ? streamInfo + " — " : "") + (channel.lastCheck
       ? t("lastCheck", {
           time: new Date(channel.lastCheck).toLocaleTimeString(),
@@ -336,19 +339,26 @@ async function refreshLogStats() {
 
 if (logEls.download) {
   logEls.download.addEventListener("click", async () => {
-    const log = await refreshLogStats();
-    if (!log.length) {
-      logEls.status.textContent = t("logEmpty");
-      return;
+    if (logEls.download.disabled) return;
+    logEls.download.disabled = true;
+    try {
+      const log = await refreshLogStats();
+      if (!log.length) {
+        logEls.status.textContent = t("logEmpty");
+        return;
+      }
+      // v3.8.1: baixa via chrome.downloads e só diz "baixado" com o
+      // download confirmado (antes o blob era revogado na hora do
+      // clique e o arquivo sumia sem baixar, mas a tela dizia sucesso).
+      const filename = "lurkerino-log.txt";
+      logEls.status.textContent = t("downloadStarting", { filename });
+      const result = await downloadTextFile(
+        formatLog(log) + "\n", filename, "text/plain");
+      logEls.status.textContent = downloadStatusText(
+        result, filename, t("logDownloaded", { count: log.length }));
+    } finally {
+      logEls.download.disabled = false;
     }
-    const blob = new Blob([formatLog(log) + "\n"], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "lurkerino-log.txt";
-    a.click();
-    URL.revokeObjectURL(url);
-    logEls.status.textContent = t("logDownloaded", { count: log.length });
   });
   logEls.clear.addEventListener("click", async () => {
     await send({ type: "clearDebugLog" });

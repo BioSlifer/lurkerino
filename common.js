@@ -96,6 +96,19 @@ function statusInfo(channel, state) {
   return { dot: "loading", text: t("checking") };
 }
 
+// Selo de estado (v3.8.0): cor + forma + rótulo, nunca só cor.
+// A forma muda por estado no CSS (.state-badge.state-*::before).
+function makeStateBadge(info) {
+  const badge = document.createElement("span");
+  badge.className = "state-badge state-" + info.dot;
+  badge.textContent = {
+    live: t("stateLive"), paused: t("statePaused"),
+    unknown: t("stateUnknown"), offline: t("stateOffline"),
+    loading: t("stateLoading"),
+  }[info.dot] || t("stateLoading");
+  return badge;
+}
+
 function sortedChannels(state) {
   return [...state.channels].sort((a, b) => {
     // Favoritos primeiro (online ou offline), depois ao vivo, depois o resto.
@@ -265,6 +278,147 @@ function makeButton(text, className, onClick, title) {
 }
 
 
+// Download de texto (backup e log) — v3.8.1.
+// Antes era Blob + link.click() solto e o sucesso era exibido sem
+// confirmação: no Vivaldi o arquivo não aparecia (o log ainda revogava
+// o blob URL na mesma hora do clique, antes do navegador começar a
+// baixar). Agora quem baixa é o navegador, via chrome.downloads, e o
+// sucesso só é dito depois do onChanged "complete".
+// O conteúdo vai como data URL base64 gerada aqui na página (painel/
+// popup): o service worker MV3 não tem URL.createObjectURL confiável,
+// e um blob URL morreria se o popup fechasse antes do download pegar
+// o arquivo — a data URL é uma string entregue ao navegador, então
+// sobrevive ao popup/painel fechar. Backup e log são pequenos
+// (log tem teto de 1000 eventos), bem abaixo de qualquer limite.
+// saveAs:false mantém o comportamento combinado (sem escolher arquivo,
+// vai direto pra pasta Downloads); nome repetido vira " (1)", " (2)"…
+// (conflictAction "uniquify"), nunca sobrescreve um backup anterior.
+// Retorna { ok, via, downloadId?, unconfirmed?, error? }:
+// - ok:true só com download confirmado completo;
+// - unconfirmed:true = download começou (ou fallback clicado) mas sem
+//   confirmação — quem chama avisa pra conferir a pasta Downloads;
+// - ok:false sem unconfirmed = falhou de verdade, erro honesto.
+function textToDataUrl(text, mime) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return "data:" + mime + ";charset=utf-8;base64," + btoa(binary);
+}
+
+function downloadViaAnchor(text, filename, mime) {
+  // Fallback sem chrome.downloads: link de verdade no DOM (o antigo
+  // nem entrava na página) e revoke só bem depois — revogar na hora
+  // era o bug do log. Não dá pra confirmar, então nunca diz sucesso.
+  try {
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.style.display = "none";
+    document.body.append(link);
+    link.click();
+    setTimeout(() => link.remove(), 1000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return { ok: false, via: "anchor", unconfirmed: true };
+  } catch (error) {
+    return { ok: false, via: "anchor", error: String(error) };
+  }
+}
+
+async function downloadTextFile(text, filename, mime) {
+  if (chrome.downloads && chrome.downloads.download) {
+    const result = await new Promise((resolve) => {
+      let settled = false;
+      let downloadId = null;
+      let timer = null;
+      const onChanged = (delta) => {
+        if (downloadId == null || delta.id !== downloadId) return;
+        if (delta.state && delta.state.current === "complete") {
+          done({ ok: true, via: "downloads", downloadId });
+        } else if (delta.state && delta.state.current === "interrupted") {
+          done({
+            ok: false, via: "downloads", downloadId,
+            error: (delta.error && delta.error.current) || "interrupted",
+          });
+        }
+      };
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { chrome.downloads.onChanged.removeListener(onChanged); }
+        catch { /* sem listener, sem problema */ }
+        resolve(value);
+      };
+      try { chrome.downloads.onChanged.addListener(onChanged); }
+      catch { /* confirmação vem do search abaixo */ }
+      try {
+        chrome.downloads.download({
+          url: textToDataUrl(text, mime),
+          filename,
+          saveAs: false,
+          conflictAction: "uniquify",
+        }, (id) => {
+          const lastError = chrome.runtime.lastError;
+          if (lastError || id == null) {
+            done({
+              ok: false, via: "downloads",
+              error: lastError ? lastError.message : "sem downloadId",
+            });
+            return;
+          }
+          downloadId = id;
+          // Corrida: arquivo pequeno pode completar antes do callback
+          // entregar o id — confere o estado atual uma vez.
+          if (chrome.downloads.search) {
+            chrome.downloads.search({ id }, (items) => {
+              void chrome.runtime.lastError;
+              const item = items && items[0];
+              if (item && item.state === "complete") {
+                done({ ok: true, via: "downloads", downloadId });
+              } else if (item && item.state === "interrupted") {
+                done({
+                  ok: false, via: "downloads", downloadId,
+                  error: item.error || "interrupted",
+                });
+              }
+            });
+          }
+          timer = setTimeout(() => done({
+            ok: false, via: "downloads", downloadId, unconfirmed: true,
+          }), 30000);
+        });
+      } catch (error) {
+        done({ ok: false, via: "downloads", error: String(error) });
+      }
+    });
+    // Só cai pro fallback se o navegador nem começou o download
+    // (sem downloadId). Começou e interrompeu/sem confirmar: erro
+    // honesto, sem baixar uma segunda cópia escondida.
+    if (result.ok || result.unconfirmed || result.downloadId != null) {
+      return result;
+    }
+  }
+  return downloadViaAnchor(text, filename, mime);
+}
+
+// Texto honesto pro resultado de downloadTextFile (backup e log).
+function downloadStatusText(result, filename, successText) {
+  if (result.ok) return successText;
+  if (result.unconfirmed && result.via === "anchor") {
+    return t("downloadFallback", { filename });
+  }
+  if (result.unconfirmed) return t("downloadUnconfirmed", { filename });
+  return t("downloadFailed", {
+    filename,
+    error: String(result.error || "?").slice(0, 120),
+  });
+}
+
 // Backup (exportar/importar), usado no painel e no popup.
 function setupBackup(els, onState) {
   if (!els.exportBackup) return;
@@ -272,13 +426,21 @@ function setupBackup(els, onState) {
     if (els.backupStatus) els.backupStatus.textContent = text;
   };
   let keepOpenCount = 0;
+  // Segura o popup aberto (não recolhe no Vivaldi) por ms ou até a
+  // função retornada ser chamada — o export usa a segunda forma pra
+  // esperar a confirmação do download sem prazo chutado.
   const keepOpen = (ms) => {
     keepOpenCount += 1;
     window.__lurkerinoKeepOpen = true;
-    setTimeout(() => {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
       keepOpenCount -= 1;
       window.__lurkerinoKeepOpen = keepOpenCount > 0;
-    }, ms);
+    };
+    if (ms) setTimeout(release, ms);
+    return release;
   };
   const buildBackup = (state) => ({
     app: "lurkerino",
@@ -297,31 +459,28 @@ function setupBackup(els, onState) {
       avatarUrl: isTwitchCdnUrl(c.avatarUrl) ? c.avatarUrl : null,
     })),
   });
-  const downloadBackup = (backup, filename) => {
-    const blob = new Blob([JSON.stringify(backup, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    keepOpen(3000);
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-  };
   els.exportBackup.addEventListener("click", async () => {
-    const state = await send({ type: "getState" });
-    if (!isValidState(state)) { say(t("backupFailed")); return; }
-    const backup = buildBackup(state);
-    downloadBackup(
-      backup,
-      "lurkerino-backup-" + new Date().toISOString().slice(0, 10) + ".json"
-    );
-    say(t("backupExported", {
-      count: backup.channels.length,
-      canal: backup.channels.length === 1
-        ? t("channelSingular") : t("channelPlural"),
-    }));
+    if (els.exportBackup.disabled) return;
+    els.exportBackup.disabled = true;
+    const release = keepOpen();
+    try {
+      const state = await send({ type: "getState" });
+      if (!isValidState(state)) { say(t("backupFailed")); return; }
+      const backup = buildBackup(state);
+      const filename = "lurkerino-backup-" +
+        new Date().toISOString().slice(0, 10) + ".json";
+      say(t("downloadStarting", { filename }));
+      const result = await downloadTextFile(
+        JSON.stringify(backup, null, 2), filename, "application/json");
+      say(downloadStatusText(result, filename, t("backupExported", {
+        count: backup.channels.length,
+        canal: backup.channels.length === 1
+          ? t("channelSingular") : t("channelPlural"),
+      })));
+    } finally {
+      els.exportBackup.disabled = false;
+      release();
+    }
   });
 
   const doImport = async (backup) => {

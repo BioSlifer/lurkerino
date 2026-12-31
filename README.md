@@ -1,7 +1,29 @@
-# Lurkerino — Lurk automático na Twitch 👀
+<p align="center">
+  <img src="assets/banner.png" alt="Lurkerino — a preguiça espiando entre duas moitas, um olho aberto" width="340">
+</p>
 
-Extensão pro Chrome/Vivaldi que vigia uma **lista de canais** da Twitch e abre
-o **lurk sozinho** quando a live de algum deles começa.
+<h1 align="center">🌿 Lurkerino 🦥</h1>
+
+<p align="center"><strong>Lurk automático na Twitch — a preguiça vigia da moita pra tu não perder nenhuma live.</strong></p>
+
+<p align="center">
+  <img alt="Versão" src="https://img.shields.io/badge/vers%C3%A3o-v3.8.3-71904c">
+  <img alt="Navegadores" src="https://img.shields.io/badge/Chrome%20%C2%B7%20Vivaldi%20%C2%B7%20Brave%20%C2%B7%20Edge-325f32">
+  <img alt="Licença MIT" src="https://img.shields.io/badge/licen%C3%A7a-MIT-d3a977">
+</p>
+
+Extensão Chromium (Manifest V3) que vigia uma **lista de canais** da Twitch e
+abre o **lurk sozinho** quando a live de algum deles começa — aba mutada,
+player com som, menor qualidade da live, sem roubar o foco do que tu tá
+fazendo. Visual verde-moita, botões em forma de folha e a preguiça de um
+olho só vigiando no ícone.
+
+📦 **[Baixar a versão mais nova (Releases)](https://github.com/BioSlifer/lurkerino/releases/latest)** — extrai o zip, carrega a pasta `lurkerino` em `vivaldi://extensions` (ou `chrome://extensions`) com o Modo do desenvolvedor ligado. Passo a passo em [Como instalar / atualizar](#como-instalar--atualizar).
+
+<p align="center">
+  <img src="assets/popup.png" alt="Popup do Lurkerino: cartões verde-moita com selo AO VIVO/OFFLINE e botões em forma de folha" width="360">
+  <img src="assets/painel.png" alt="Painel do Lurkerino: lista de canais, modos Lurk/Só notificar/Principal e configurações" width="560">
+</p>
 
 ## Como funciona
 
@@ -102,7 +124,11 @@ Cada canal também pode ser **pausado** individualmente, sem sair da lista.
 
 No painel, a seção **Backup** exporta tua lista (com modo e pausa de cada
 canal) e tuas configurações pra um arquivo `lurkerino-backup-AAAA-MM-DD.json`
-no computador. Pra restaurar, **Importar** troca lista e
+na pasta **Downloads** do navegador (sem escolher arquivo; se já existir um
+com o mesmo nome, o novo ganha " (1)", " (2)"… e nada é sobrescrito). O
+mesmo vale pro **Baixar log** (`lurkerino-log.txt`). A tela só diz que
+exportou/baixou depois que o navegador confirma o download completo; se
+falhar, ela diz que falhou. Pra restaurar, **Importar** troca lista e
 configurações pelas do arquivo: a confirmação mostra quantos canais
 atuais serão substituídos por quantos do arquivo antes de confirmar.
 O arquivo exportado leva `schemaVersion`; backups
@@ -134,6 +160,19 @@ O número no ícone da extensão mostra quantos canais da lista estão ao vivo.
 - Como a extensão não está publicada na Chrome Web Store, o navegador pode
   mostrar um aviso sobre "extensões em modo desenvolvedor" de vez em quando.
   É normal pra extensão instalada na mão assim.
+
+## Permissões — pra que serve cada uma
+
+- **`storage`** — guardar tua lista de canais e configurações, só no teu navegador.
+- **`alarms`** — acordar a extensão no intervalo de checagem e nos horários de varredura do inventário de Drops.
+- **`tabs`** — abrir/mover/fechar as abas de lurk e saber se já existe aba aberta do canal (pra nunca duplicar).
+- **`notifications`** — avisar quando um canal 🔔 entra ao vivo e os avisos de recompensas.
+- **`contextMenus`** — o botão direito "Adicionar ao Lurkerino" em links/páginas da Twitch.
+- **`downloads`** (nova na v3.8.1) — salvar o backup e o log que tu pediu clicando no botão, direto na pasta Downloads, e confirmar se o download terminou. Não lê nem mexe em nenhum outro download teu.
+- **Hosts `decapi.me` e `api.ivr.fi`** — consultar se o canal está ao vivo e buscar nome/avatar (só o login dos canais da tua lista vai pra eles).
+- **Content script em `twitch.tv`** — preparar o player da aba de lurk (qualidade/mute da aba), a mensagem opcional no chat e os resgates opt-in de recompensas.
+
+Sem `<all_urls>`, sem API oficial da Twitch, sem login, sem senha, sem coleta de dados de uso.
 
 ## Privacidade
 
@@ -442,3 +481,76 @@ não aceita mais o mesmo canal duas vezes, nem com chamadas ao
 mesmo tempo, e entradas duplicadas antigas são limpas na leitura.
 Trava velha (mais de 2 minutos, ex.: o navegador dormiu no meio)
 expira sozinha e não prende o canal.
+
+## v3.8.0 — visual novo: vigia noturno
+
+Identidade própria, sem o roxo da Twitch: fundo sólido escuro esverdeado,
+verde-farol (`#3fae7a`) na ação principal e no sinal de "monitorando",
+sem gradiente, sem glow e sem vidro fosco nos cartões. Popup e painel
+usam os mesmos tokens de cor (ver `DESIGN.md`).
+
+Cada canal agora mostra um selo de estado com cor, forma e nome escrito:
+**AO VIVO** (círculo cheio), **OFFLINE** (círculo vazado), **PAUSADO**
+(duas barras), **SEM RESPOSTA** (losango tracejado) e **VERIFICANDO**
+(arco aberto) — dá pra distinguir sem depender só da cor. No topo, um
+pontinho verde cheio indica monitoramento ligado; vazado, desligado.
+
+Nenhuma função mudou: mesma vigilância, mesmos modos, mesmas
+recompensas (continuam desligadas por padrão).
+
+## v3.8.1 — backup e log baixam de verdade
+
+Clicar **Exportar backup** ou **Baixar log** mostrava "exportado/baixado"
+mas nenhum arquivo aparecia no Vivaldi. O download antigo era um link
+invisível clicado por código (o do log ainda era cancelado na mesma hora
+pela própria extensão) e o sucesso era exibido sem confirmação nenhuma.
+
+Agora quem baixa é o navegador, pela API oficial de downloads
+(`chrome.downloads`): o arquivo vai direto pra pasta Downloads, com o
+mesmo nome de sempre, sem sobrescrever um anterior, e a tela só confirma
+depois que o navegador avisa que o download terminou. Se falhar, a tela
+diz que falhou (com o motivo), em vez de fingir sucesso.
+
+Permissão nova: **`downloads`** — serve só pra salvar o backup
+(`lurkerino-backup-AAAA-MM-DD.json`) e o log (`lurkerino-log.txt`) que tu
+pediu clicando no botão, e pra saber se o download terminou ou falhou.
+Ela não lê nem mexe em nenhum outro download teu. Visual e resto das
+funções iguais aos da v3.8.0.
+
+## v3.8.2 — visual novo: a preguiça na moita
+
+A cara do Lurkerino agora é a arte aprovada: a preguiça tan espiando
+entre duas moitas, um olho aberto e o outro fechado. Essa arte virou
+o ícone oficial (16, 48 e 128px, com o rosto bem de perto pra dar pra
+reconhecer até no tamanho menorzinho da barra do navegador) e a
+referência de todas as cores e formas da interface — ver `DESIGN.md`.
+
+O fundo virou verde-floresta profundo (`#00261c`), os cartões são
+verde-moita com contorno escuro grosso e sombra sólida, igual ao
+traço da ilustração. Os botões têm forma de folha: o principal é
+folha clara (`#71904c`) apontando pra um lado, o secundário é
+verde-moita (`#325f32`) apontando pro outro, como as duas moitas da
+arte. Passar o mouse levanta o botão e clareia; clicar afunda;
+desabilitado apaga e perde a sombra. O tan da preguiça (`#d3a977`)
+marca o título, o modo ativo do canal e o foco do teclado. No topo,
+o pontinho de "monitorando" virou o olho dela: aberto quando está
+vigiando, fechado quando está desligado — e o texto do resumo
+continua dizendo o mesmo em palavras.
+
+Os selos de estado (AO VIVO, OFFLINE, PAUSADO, SEM RESPOSTA,
+VERIFICANDO) continuam com cor, forma e nome escrito, e o contraste
+dos textos foi medido pra ficar legível (AA). Nenhuma função mudou:
+mesma vigilância, mesmos modos, mesmas recompensas (continuam
+desligadas por padrão).
+
+## v3.8.3 — cartões com respiro, sem texto cortado
+
+O visual moita da v3.8.2 ficou, mas no popup os cartões estavam
+apertados: o selo OFFLINE/AO VIVO vazava por baixo dos botões e a
+linha de status cortava no meio ("Ao vivo ..."). Agora cada cartão do
+popup tem duas linhas — avatar, selo e status em cima (status quebra
+em até duas linhas, elipse só se passar disso) e os botões embaixo,
+alinhados à direita, sem espremer o texto. O popup ficou um pouco
+mais largo (400px). No painel, nome do canal, status e a linha de
+jogo/título/espectadores também quebram em linhas em vez de cortar,
+e o texto completo aparece ao passar o mouse. Nenhuma função mudou.
